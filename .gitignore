@@ -1,1 +1,12 @@
+# Local / generated
+.DS_Store
+.venv/
+__pycache__/
+*.pyc
+settings.json
+build/
+dist/
+build_icons/
+
+# Original Windows package (keep locally, don't track)
 蕾米桌宠pc/
