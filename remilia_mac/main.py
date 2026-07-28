@@ -121,17 +121,21 @@ def save_json(path: Path, data) -> None:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def apply_mac_pin_all_spaces(widget: QWidget, enabled: bool) -> None:
+def apply_mac_pin_all_spaces(
+    widget: QWidget, enabled: bool, *, bring_forward: bool = False
+) -> None:
     """Show on every Mission Control Space at the same position.
 
     Uses NSApp.windows() + title match (no Qt winId bridging — that segfaulted).
+    Routine re-pin must not raise_/activate — that steals focus from other apps.
     """
-    try:
-        widget.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(enabled))
-        widget.show()
-        widget.raise_()
-    except Exception:
-        pass
+    if bring_forward:
+        try:
+            widget.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(enabled))
+            widget.show()
+            # Do not call raise_() — it makes the window key and steals focus.
+        except Exception:
+            pass
 
     if sys.platform != "darwin":
         return
@@ -168,6 +172,12 @@ def apply_mac_pin_all_spaces(widget: QWidget, enabled: bool) -> None:
                     | NSWindowCollectionBehaviorMoveToActiveSpace
                 )
                 nswindow.setLevel_(NSNormalWindowLevel)
+            # Only re-order when explicitly requested; never makeKeyAndOrderFront.
+            if bring_forward:
+                try:
+                    nswindow.orderFrontRegardless()
+                except Exception:
+                    pass
     except Exception:
         pass
 
@@ -189,7 +199,11 @@ class ArtworkPopup(QWidget):
 
     def __init__(self, pixmap: QPixmap, always_on_top: bool = True, parent=None):
         super().__init__(parent)
-        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Window
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
         if always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
@@ -222,7 +236,7 @@ class ArtworkPopup(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         if self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint:
-            apply_mac_pin_all_spaces(self, True)
+            apply_mac_pin_all_spaces(self, True, bring_forward=True)
 
     def mousePressEvent(self, event):
         self.close()
@@ -281,30 +295,38 @@ class RemiliaPet(QWidget):
 
     def _apply_window_flags(self, re_show: bool = True) -> None:
         # Avoid Qt.Tool / NSPanel — it hides when another app is focused.
-        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window
+        # WindowDoesNotAcceptFocus: click/drag the pet without taking keyboard focus.
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Window
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
         if self.always_on_top:
             flags |= Qt.WindowType.WindowStaysOnTopHint
         self.setWindowFlags(flags)
         if re_show:
             self.show()
-            QTimer.singleShot(0, self._reassert_pin)
+            QTimer.singleShot(0, lambda: self._reassert_pin(bring_forward=True))
 
     def showEvent(self, event):
         super().showEvent(event)
-        QTimer.singleShot(0, self._reassert_pin)
+        QTimer.singleShot(0, lambda: self._reassert_pin(bring_forward=True))
 
-    def _reassert_pin(self) -> None:
-        if not self.isVisible():
+    def _reassert_pin(self, bring_forward: bool = False) -> None:
+        # Quiet re-pin must not call show() — that can re-activate and steal focus.
+        if bring_forward and not self.isVisible():
             self.show()
-        apply_mac_pin_all_spaces(self, self.always_on_top)
+        apply_mac_pin_all_spaces(
+            self, self.always_on_top, bring_forward=bring_forward
+        )
 
     def _on_app_state_changed(self, state) -> None:
-        # Re-pin after Space / app switches; otherwise the pet can vanish.
+        # Quietly re-apply Space/level after switches — never raise/activate.
         if state in (
             Qt.ApplicationState.ApplicationInactive,
             Qt.ApplicationState.ApplicationActive,
         ):
-            QTimer.singleShot(0, self._reassert_pin)
+            QTimer.singleShot(0, lambda: self._reassert_pin(bring_forward=False))
 
     def set_always_on_top(self, enabled: bool) -> None:
         if self.always_on_top == enabled:
@@ -445,7 +467,26 @@ class RemiliaPet(QWidget):
             self.save_settings()
             if was_click:
                 self._click_timer.start()
+            # Don't keep app activation after drag/click — other apps stay usable.
+            QTimer.singleShot(0, self._resign_key_quietly)
             event.accept()
+
+    def _resign_key_quietly(self) -> None:
+        if sys.platform != "darwin":
+            return
+        if QApplication.activePopupWidget() or QApplication.activeModalWidget():
+            return
+        try:
+            from AppKit import NSApp
+
+            key = NSApp.keyWindow()
+            if key is not None:
+                key.resignKeyWindow()
+            main = NSApp.mainWindow()
+            if main is not None:
+                main.resignMainWindow()
+        except Exception:
+            pass
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and not self.busy:
@@ -582,7 +623,7 @@ def main() -> int:
 
     pet = RemiliaPet()
     pet.show()
-    QTimer.singleShot(0, pet._reassert_pin)
+    QTimer.singleShot(0, lambda: pet._reassert_pin(bring_forward=True))
     return app.exec()
 
 
