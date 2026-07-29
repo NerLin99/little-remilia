@@ -7,6 +7,7 @@ import json
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 # iCloud paths (spaces / "~" in com~apple~CloudDocs) break Qt plugin discovery.
@@ -63,13 +64,21 @@ def _ensure_qt_plugin_path() -> None:
 
 _ensure_qt_plugin_path()
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    QSize,
+    Qt,
+    QTimer,
+)
 from PySide6.QtGui import QAction, QIcon, QMovie, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
     QMenu,
     QMessageBox,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -122,14 +131,18 @@ def save_json(path: Path, data) -> None:
 
 
 def apply_mac_pin_all_spaces(
-    widget: QWidget, enabled: bool, *, bring_forward: bool = False
+    widget: QWidget,
+    enabled: bool,
+    *,
+    bring_forward: bool = False,
+    touch_qt_flags: bool = True,
 ) -> None:
     """Show on every Mission Control Space at the same position.
 
     Uses NSApp.windows() + title match (no Qt winId bridging — that segfaulted).
     Routine re-pin must not raise_/activate — that steals focus from other apps.
     """
-    if bring_forward:
+    if bring_forward and touch_qt_flags:
         try:
             widget.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(enabled))
             widget.show()
@@ -242,6 +255,136 @@ class ArtworkPopup(QWidget):
         self.close()
 
 
+class CompanionTip(QWidget):
+    """Soft hover bubble above the pet — companionship time."""
+
+    WINDOW_TITLE = "RemiliaTip"
+
+    def __init__(self, always_on_top: bool = True, parent=None):
+        super().__init__(parent)
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Window
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        if always_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowTitle(self.WINDOW_TITLE)
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setWindowOpacity(0.0)
+        self._always_on_top = bool(always_on_top)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        self.bubble = QLabel(self)
+        self.bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.bubble.setStyleSheet(
+            "QLabel {"
+            "  background: rgba(42, 34, 48, 235);"
+            "  color: #f5e9ef;"
+            "  border: 1px solid #8a3a55;"
+            "  border-radius: 12px;"
+            "  padding: 9px 16px;"
+            "  font-size: 13px;"
+            "  letter-spacing: 0.3px;"
+            "}"
+        )
+        self.tail = QLabel("▾", self)
+        self.tail.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.tail.setFixedHeight(12)
+        self.tail.setStyleSheet(
+            "QLabel {"
+            "  color: #8a3a55;"
+            "  background: transparent;"
+            "  font-size: 14px;"
+            "  padding: 0;"
+            "}"
+        )
+        layout.addWidget(self.bubble)
+        layout.addWidget(self.tail)
+
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade.setDuration(220)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hiding = False
+        self._below = False
+        self._fade.finished.connect(self._on_fade_finished)
+
+    def set_text(self, text: str) -> None:
+        self.bubble.setText(text)
+        self.bubble.adjustSize()
+        self.adjustSize()
+
+    def place_above(self, target: QWidget) -> None:
+        geo = target.frameGeometry()
+        screen = QApplication.screenAt(geo.center())
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+
+        x = geo.center().x() - self.width() // 2
+        y_above = geo.top() - self.height() + 6
+        below = y_above < avail.top() + 8
+        if below != self._below:
+            self._below = below
+            layout = self.layout()
+            layout.removeWidget(self.bubble)
+            layout.removeWidget(self.tail)
+            if below:
+                self.tail.setText("▴")
+                layout.addWidget(self.tail)
+                layout.addWidget(self.bubble)
+            else:
+                self.tail.setText("▾")
+                layout.addWidget(self.bubble)
+                layout.addWidget(self.tail)
+            self.adjustSize()
+
+        y = geo.bottom() + 4 if self._below else (geo.top() - self.height() + 6)
+        x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
+        self.move(x, y)
+
+    def _reassert_pin(self) -> None:
+        if self._always_on_top:
+            # Join active fullscreen Space without recreating the Qt window.
+            apply_mac_pin_all_spaces(
+                self, True, bring_forward=True, touch_qt_flags=False
+            )
+
+    def fade_in(self) -> None:
+        self._hiding = False
+        self._fade.stop()
+        self.show()
+        QTimer.singleShot(0, self._reassert_pin)
+        self._fade.setStartValue(self.windowOpacity())
+        self._fade.setEndValue(1.0)
+        self._fade.start()
+
+    def fade_out(self) -> None:
+        if not self.isVisible():
+            return
+        self._hiding = True
+        self._fade.stop()
+        self._fade.setStartValue(self.windowOpacity())
+        self._fade.setEndValue(0.0)
+        self._fade.start()
+
+    def _on_fade_finished(self) -> None:
+        if self._hiding and self.windowOpacity() < 0.05:
+            self.hide()
+            self._hiding = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._reassert_pin)
+
+
 class RemiliaPet(QWidget):
     def __init__(self):
         super().__init__()
@@ -259,6 +402,9 @@ class RemiliaPet(QWidget):
         self._click_armed = False
         self._expr_index = 0
         self._artwork: ArtworkPopup | None = None
+        self._companion_tip: CompanionTip | None = None
+        self._hovering = False
+        self._session_started = time.monotonic()
         self._movies: dict[str, QMovie] = {}
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
@@ -288,6 +434,10 @@ class RemiliaPet(QWidget):
         self._idle_timer.setInterval(12000)
         self._idle_timer.timeout.connect(self._maybe_idle_fidget)
         self._idle_timer.start()
+
+        self._tip_refresh = QTimer(self)
+        self._tip_refresh.setInterval(15000)
+        self._tip_refresh.timeout.connect(self._refresh_companion_tip)
 
         app = QApplication.instance()
         if app is not None:
@@ -333,6 +483,11 @@ class RemiliaPet(QWidget):
             return
         self.always_on_top = bool(enabled)
         self._apply_window_flags(re_show=True)
+        if self._companion_tip is not None:
+            self._companion_tip.close()
+            self._companion_tip = None
+            if self._hovering:
+                self._show_companion_tip()
         self.save_settings()
 
     def _preload_movies(self) -> None:
@@ -440,13 +595,63 @@ class RemiliaPet(QWidget):
         if not self.busy and self.current_gif == expected:
             self.set_gif(IDLE, force=True)
 
+    def companion_minutes(self) -> int:
+        return max(0, int((time.monotonic() - self._session_started) // 60))
+
+    def companion_message(self) -> str:
+        minutes = self.companion_minutes()
+        if minutes < 1:
+            return "小蕾米刚刚开始陪你啦～"
+        return f"小蕾米已经陪你 {minutes} 分钟啦"
+
+    def _ensure_companion_tip(self) -> CompanionTip:
+        if self._companion_tip is None:
+            self._companion_tip = CompanionTip(always_on_top=self.always_on_top)
+        return self._companion_tip
+
+    def _show_companion_tip(self) -> None:
+        if self.dragging:
+            return
+        tip = self._ensure_companion_tip()
+        tip.set_text(self.companion_message())
+        tip.place_above(self)
+        tip.fade_in()
+        if not self._tip_refresh.isActive():
+            self._tip_refresh.start()
+
+    def _hide_companion_tip(self) -> None:
+        self._tip_refresh.stop()
+        if self._companion_tip is not None:
+            self._companion_tip.fade_out()
+
+    def _refresh_companion_tip(self) -> None:
+        if not self._hovering or self.dragging or self._companion_tip is None:
+            return
+        if not self._companion_tip.isVisible():
+            return
+        tip = self._companion_tip
+        tip.set_text(self.companion_message())
+        tip.place_above(self)
+
+    def enterEvent(self, event):
+        self._hovering = True
+        self._show_companion_tip()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovering = False
+        self._hide_companion_tip()
+        super().leaveEvent(event)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.dragging = True
             self._click_armed = True
+            self._hide_companion_tip()
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
         elif event.button() == Qt.MouseButton.RightButton:
+            self._hide_companion_tip()
             self._show_menu(event.globalPosition().toPoint())
             event.accept()
 
@@ -467,6 +672,8 @@ class RemiliaPet(QWidget):
             self.save_settings()
             if was_click:
                 self._click_timer.start()
+            if self._hovering:
+                self._show_companion_tip()
             # Don't keep app activation after drag/click — other apps stay usable.
             QTimer.singleShot(0, self._resign_key_quietly)
             event.accept()
@@ -601,10 +808,17 @@ class RemiliaPet(QWidget):
         self.set_gif(IDLE, force=True)
 
     def quit_app(self) -> None:
+        self._hide_companion_tip()
+        if self._companion_tip is not None:
+            self._companion_tip.close()
+            self._companion_tip = None
         self.save_settings()
         QApplication.instance().quit()
 
     def closeEvent(self, event):
+        if self._companion_tip is not None:
+            self._companion_tip.close()
+            self._companion_tip = None
         self.save_settings()
         super().closeEvent(event)
 
