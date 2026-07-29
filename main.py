@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import time
+from datetime import date, datetime
 from pathlib import Path
 
 # iCloud paths (spaces / "~" in com~apple~CloudDocs) break Qt plugin discovery.
@@ -116,6 +117,87 @@ MAX_SCALE = 2.5
 SCALE_STEP = 0.08
 BASE_W, BASE_H = 257, 278
 
+# Feature defaults / timing
+DEFAULT_REST_INTERVAL_MIN = 45
+SITTING_IDLE_MIN = 30
+AUTO_DRAW_MIN_MS = 10 * 60 * 1000
+AUTO_DRAW_MAX_MS = 18 * 60 * 1000
+TIME_FLUSH_MS = 60 * 1000
+
+MENU_STYLE = (
+    "QMenu { background: #2a2230; color: #f5e9ef; border: 1px solid #8a3a55; }"
+    "QMenu::item:selected { background: #6b2a40; }"
+    "QMenu::indicator:checked { background: #c45a78; border-radius: 2px; }"
+)
+
+HOVER_CHAT = [
+    "今天 {today} 分钟，一共 {total} 分钟啦",
+    "小蕾米今天已经陪你 {today} 分钟啦",
+    "累计陪你 {total} 分钟了哦～",
+    "嗯？有事找我吗～",
+    "发呆也是一种陪伴呢",
+    "别摸太久，我会骄傲的",
+    "……你在干嘛呀",
+    "工作加油，我在这儿看着",
+    "渴了记得喝水哦",
+    "再陪你待一会儿也没关系",
+    "秘密：其实我很喜欢被盯着看",
+    "今天也是可爱的一天",
+]
+
+MORNING_LINES = [
+    "早上好～新的一天也要加油哦",
+    "早啊，睫毛都还没醒透呢",
+    "早安，今天也请多指教",
+]
+AFTERNOON_LINES = [
+    "下午好，要不要稍微歇口气？",
+    "午后容易犯困……我陪你醒着",
+    "下午好～进度还顺利吗",
+]
+EVENING_LINES = [
+    "晚上好，今天辛苦啦",
+    "夜色刚好，我继续陪着你",
+    "晚安前再陪一会儿？",
+]
+REST_LINES = [
+    "坐很久了，起来走走吧～",
+    "眨眨眼，看看远处？",
+    "休息一下，我等你回来",
+    "肩膀放松——对，就是这样",
+]
+SITTING_LINES = [
+    "你已经好久没理我了……",
+    "还在忙吗？我有点想你了",
+    "久坐对身体不好哦",
+]
+WELCOME_LINES = [
+    "欢迎回来～",
+    "你回来啦，我等你好久了",
+    "终于回来了呢",
+]
+
+
+def period_of_day(now: datetime | None = None) -> str:
+    hour = (now or datetime.now()).hour
+    if 5 <= hour < 11:
+        return "morning"
+    if 11 <= hour < 18:
+        return "afternoon"
+    return "evening"
+
+
+def greeting_lines_for_period(period: str) -> list[str]:
+    if period == "morning":
+        return MORNING_LINES
+    if period == "afternoon":
+        return AFTERNOON_LINES
+    return EVENING_LINES
+
+
+def format_minutes(seconds: float) -> int:
+    return max(0, int(seconds // 60))
+
 
 def load_json(path: Path, default):
     try:
@@ -207,6 +289,33 @@ def configure_mac_accessory() -> None:
         pass
 
 
+try:
+    if sys.platform == "darwin":
+        from Foundation import NSObject
+
+        class ScreenLockObserver(NSObject):
+            """Forwards macOS lock / wake notifications to the pet."""
+
+            pet = None
+
+            def screenLocked_(self, _notification):
+                if self.pet is not None:
+                    self.pet._on_screen_locked()
+
+            def screenUnlocked_(self, _notification):
+                if self.pet is not None:
+                    self.pet._on_screen_unlocked()
+
+            def systemDidWake_(self, _notification):
+                if self.pet is not None:
+                    self.pet._on_system_wake()
+
+    else:
+        ScreenLockObserver = None  # type: ignore
+except Exception:
+    ScreenLockObserver = None  # type: ignore
+
+
 class ArtworkPopup(QWidget):
     """Top-right popup for a random artwork."""
 
@@ -284,6 +393,8 @@ class CompanionTip(QWidget):
 
         self.bubble = QLabel(self)
         self.bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.bubble.setWordWrap(True)
+        self.bubble.setMaximumWidth(280)
         self.bubble.setStyleSheet(
             "QLabel {"
             "  background: rgba(42, 34, 48, 235);"
@@ -394,6 +505,19 @@ class RemiliaPet(QWidget):
         self.scale = float(settings.get("scale", 1.0) or 1.0)
         self.scale = max(MIN_SCALE, min(MAX_SCALE, self.scale))
         self.always_on_top = bool(settings.get("always_on_top", True))
+        self.auto_draw = bool(settings.get("auto_draw", False))
+        self.welcome_back = bool(settings.get("welcome_back", True))
+        self.rest_reminder = bool(settings.get("rest_reminder", True))
+        self.rest_interval_min = int(
+            settings.get("rest_interval_min", DEFAULT_REST_INTERVAL_MIN) or DEFAULT_REST_INTERVAL_MIN
+        )
+        self.rest_interval_min = max(15, min(180, self.rest_interval_min))
+
+        self.total_seconds = float(settings.get("total_seconds", 0) or 0)
+        self.today_seconds = float(settings.get("today_seconds", 0) or 0)
+        self.today_date = str(settings.get("today_date") or date.today().isoformat())
+        self._check_day_rollover()
+
         self.current_gif = IDLE
         self.anchor = QPoint(0, 0)
         self.dragging = False
@@ -405,6 +529,13 @@ class RemiliaPet(QWidget):
         self._companion_tip: CompanionTip | None = None
         self._hovering = False
         self._session_started = time.monotonic()
+        self._last_interact = time.monotonic()
+        self._announce_token = 0
+        self._screen_locked = False
+        self._lock_obs = None
+        self._sitting_nudged = False
+        self._last_welcome_at = 0.0
+        self._greeted_period = period_of_day()
         self._movies: dict[str, QMovie] = {}
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
@@ -439,9 +570,35 @@ class RemiliaPet(QWidget):
         self._tip_refresh.setInterval(15000)
         self._tip_refresh.timeout.connect(self._refresh_companion_tip)
 
+        self._time_flush = QTimer(self)
+        self._time_flush.setInterval(TIME_FLUSH_MS)
+        self._time_flush.timeout.connect(self._on_time_flush)
+        self._time_flush.start()
+
+        self._auto_draw_timer = QTimer(self)
+        self._auto_draw_timer.setSingleShot(True)
+        self._auto_draw_timer.timeout.connect(self._on_auto_draw)
+
+        self._rest_timer = QTimer(self)
+        self._rest_timer.timeout.connect(self._on_rest_reminder)
+
+        self._sitting_timer = QTimer(self)
+        self._sitting_timer.setInterval(60 * 1000)
+        self._sitting_timer.timeout.connect(self._maybe_sitting_nudge)
+        self._sitting_timer.start()
+
+        self._period_timer = QTimer(self)
+        self._period_timer.setInterval(60 * 1000)
+        self._period_timer.timeout.connect(self._maybe_period_greeting)
+        self._period_timer.start()
+
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state_changed)
+
+        self._install_lock_observer()
+        self._sync_feature_timers()
+        QTimer.singleShot(900, self._startup_greeting)
 
     def _apply_window_flags(self, re_show: bool = True) -> None:
         # Avoid Qt.Tool / NSPanel — it hides when another app is focused.
@@ -489,6 +646,211 @@ class RemiliaPet(QWidget):
             if self._hovering:
                 self._show_companion_tip()
         self.save_settings()
+
+    def set_auto_draw(self, enabled: bool) -> None:
+        self.auto_draw = bool(enabled)
+        self._sync_feature_timers()
+        self.save_settings()
+
+    def set_welcome_back(self, enabled: bool) -> None:
+        self.welcome_back = bool(enabled)
+        self.save_settings()
+
+    def set_rest_reminder(self, enabled: bool) -> None:
+        self.rest_reminder = bool(enabled)
+        self._sync_feature_timers()
+        self.save_settings()
+
+    def _note_interaction(self) -> None:
+        self._last_interact = time.monotonic()
+
+    def _check_day_rollover(self) -> None:
+        today = date.today().isoformat()
+        if self.today_date != today:
+            self.today_date = today
+            self.today_seconds = 0.0
+
+    def _flush_companion_time(self) -> None:
+        now = time.monotonic()
+        elapsed = max(0.0, now - self._session_started)
+        self._session_started = now
+        if elapsed <= 0 or self._screen_locked:
+            return
+        self._check_day_rollover()
+        self.today_seconds += elapsed
+        self.total_seconds += elapsed
+
+    def _on_time_flush(self) -> None:
+        self._flush_companion_time()
+        self.save_settings(flush_time=False)
+
+    def live_today_seconds(self) -> float:
+        self._check_day_rollover()
+        if self._screen_locked:
+            return self.today_seconds
+        return self.today_seconds + max(0.0, time.monotonic() - self._session_started)
+
+    def live_total_seconds(self) -> float:
+        if self._screen_locked:
+            return self.total_seconds
+        return self.total_seconds + max(0.0, time.monotonic() - self._session_started)
+
+    def companion_message(self) -> str:
+        today_m = format_minutes(self.live_today_seconds())
+        total_m = format_minutes(self.live_total_seconds())
+        if random.random() < 0.45:
+            return f"今天 {today_m} 分钟，一共 {total_m} 分钟啦"
+        template = random.choice(HOVER_CHAT)
+        try:
+            return template.format(today=today_m, total=total_m)
+        except Exception:
+            return f"今天 {today_m} 分钟，一共 {total_m} 分钟啦"
+
+    def _announce(
+        self,
+        text: str,
+        *,
+        hold_ms: int = 3400,
+        expression: str | None = None,
+    ) -> None:
+        if expression and not self.busy and not self.dragging:
+            self.set_gif(expression, force=True)
+            QTimer.singleShot(hold_ms, lambda: self._return_idle_if_idle(expression))
+        tip = self._ensure_companion_tip()
+        tip.set_text(text)
+        tip.place_above(self)
+        tip.fade_in()
+        self._announce_token += 1
+        token = self._announce_token
+
+        def _hide() -> None:
+            if token != self._announce_token:
+                return
+            if not self._hovering:
+                self._hide_companion_tip()
+
+        QTimer.singleShot(hold_ms, _hide)
+
+    def _startup_greeting(self) -> None:
+        period = period_of_day()
+        self._greeted_period = period
+        line = random.choice(greeting_lines_for_period(period))
+        self._announce(line, expression=random.choice(CLICK_REACTIONS))
+
+    def _maybe_period_greeting(self) -> None:
+        if self.busy or self.dragging or self._screen_locked:
+            return
+        period = period_of_day()
+        if period == self._greeted_period:
+            return
+        self._greeted_period = period
+        line = random.choice(greeting_lines_for_period(period))
+        self._announce(line, expression=random.choice(CLICK_REACTIONS))
+
+    def _maybe_sitting_nudge(self) -> None:
+        if self.busy or self.dragging or self._screen_locked or self._hovering:
+            return
+        idle_min = (time.monotonic() - self._last_interact) / 60.0
+        if idle_min < SITTING_IDLE_MIN:
+            return
+        # Only nudge once per sitting stretch.
+        if getattr(self, "_sitting_nudged", False):
+            return
+        self._sitting_nudged = True
+        self._announce(
+            random.choice(SITTING_LINES),
+            expression=random.choice(CLICK_REACTIONS),
+        )
+
+    def _sync_feature_timers(self) -> None:
+        if self.auto_draw:
+            if not self._auto_draw_timer.isActive():
+                self._schedule_auto_draw()
+        else:
+            self._auto_draw_timer.stop()
+
+        if self.rest_reminder:
+            interval_ms = self.rest_interval_min * 60 * 1000
+            if self._rest_timer.interval() != interval_ms or not self._rest_timer.isActive():
+                self._rest_timer.setInterval(interval_ms)
+                self._rest_timer.start()
+        else:
+            self._rest_timer.stop()
+
+    def _schedule_auto_draw(self) -> None:
+        if not self.auto_draw:
+            self._auto_draw_timer.stop()
+            return
+        delay = random.randint(AUTO_DRAW_MIN_MS, AUTO_DRAW_MAX_MS)
+        self._auto_draw_timer.start(delay)
+
+    def _on_auto_draw(self) -> None:
+        if self.auto_draw and not self.busy and not self.dragging and not self._screen_locked:
+            self.start_drawing()
+        self._schedule_auto_draw()
+
+    def _on_rest_reminder(self) -> None:
+        if not self.rest_reminder or self.busy or self.dragging or self._screen_locked:
+            return
+        self._announce(
+            random.choice(REST_LINES),
+            expression=random.choice(CLICK_REACTIONS),
+        )
+
+    def _install_lock_observer(self) -> None:
+        if sys.platform != "darwin" or ScreenLockObserver is None:
+            return
+        try:
+            from AppKit import NSWorkspace, NSWorkspaceDidWakeNotification
+            from Foundation import NSDistributedNotificationCenter
+
+            self._lock_obs = ScreenLockObserver.alloc().init()
+            self._lock_obs.pet = self
+            dist = NSDistributedNotificationCenter.defaultCenter()
+            dist.addObserver_selector_name_object_(
+                self._lock_obs, "screenLocked:", "com.apple.screenIsLocked", None
+            )
+            dist.addObserver_selector_name_object_(
+                self._lock_obs, "screenUnlocked:", "com.apple.screenIsUnlocked", None
+            )
+            NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
+                self._lock_obs,
+                "systemDidWake:",
+                NSWorkspaceDidWakeNotification,
+                None,
+            )
+        except Exception:
+            self._lock_obs = None
+
+    def _on_screen_locked(self) -> None:
+        self._flush_companion_time()
+        self._screen_locked = True
+        self._session_started = time.monotonic()
+
+    def _on_screen_unlocked(self) -> None:
+        was_locked = self._screen_locked
+        self._screen_locked = False
+        self._session_started = time.monotonic()
+        if was_locked and self.welcome_back:
+            QTimer.singleShot(600, self._do_welcome_back)
+
+    def _on_system_wake(self) -> None:
+        if self.welcome_back and not self._screen_locked:
+            QTimer.singleShot(800, self._do_welcome_back)
+
+    def _do_welcome_back(self) -> None:
+        if not self.welcome_back or self.busy or self.dragging:
+            return
+        now = time.monotonic()
+        if now - self._last_welcome_at < 8.0:
+            return
+        self._last_welcome_at = now
+        self._announce(
+            random.choice(WELCOME_LINES),
+            expression=random.choice(CLICK_REACTIONS),
+        )
+        self._note_interaction()
+        self._sitting_nudged = False
 
     def _preload_movies(self) -> None:
         for path in sorted(GIF_DIR.glob("*.gif")):
@@ -561,8 +923,10 @@ class RemiliaPet(QWidget):
         off = self.offset_for(self.current_gif)
         self.anchor = self.pos() - off
 
-    def save_settings(self) -> None:
+    def save_settings(self, *, flush_time: bool = True) -> None:
         self.sync_anchor_from_pos()
+        if flush_time:
+            self._flush_companion_time()
         save_json(
             SETTINGS_PATH,
             {
@@ -570,6 +934,13 @@ class RemiliaPet(QWidget):
                 "y": self.anchor.y(),
                 "scale": round(self.scale, 3),
                 "always_on_top": self.always_on_top,
+                "auto_draw": self.auto_draw,
+                "welcome_back": self.welcome_back,
+                "rest_reminder": self.rest_reminder,
+                "rest_interval_min": self.rest_interval_min,
+                "total_seconds": round(self.total_seconds, 1),
+                "today_seconds": round(self.today_seconds, 1),
+                "today_date": self.today_date,
             },
         )
 
@@ -594,15 +965,6 @@ class RemiliaPet(QWidget):
     def _return_idle_if_idle(self, expected: str) -> None:
         if not self.busy and self.current_gif == expected:
             self.set_gif(IDLE, force=True)
-
-    def companion_minutes(self) -> int:
-        return max(0, int((time.monotonic() - self._session_started) // 60))
-
-    def companion_message(self) -> str:
-        minutes = self.companion_minutes()
-        if minutes < 1:
-            return "小蕾米刚刚开始陪你啦～"
-        return f"小蕾米已经陪你 {minutes} 分钟啦"
 
     def _ensure_companion_tip(self) -> CompanionTip:
         if self._companion_tip is None:
@@ -635,6 +997,8 @@ class RemiliaPet(QWidget):
 
     def enterEvent(self, event):
         self._hovering = True
+        self._note_interaction()
+        self._sitting_nudged = False
         self._show_companion_tip()
         super().enterEvent(event)
 
@@ -647,10 +1011,14 @@ class RemiliaPet(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.dragging = True
             self._click_armed = True
+            self._note_interaction()
+            self._sitting_nudged = False
             self._hide_companion_tip()
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
         elif event.button() == Qt.MouseButton.RightButton:
+            self._note_interaction()
+            self._sitting_nudged = False
             self._hide_companion_tip()
             self._show_menu(event.globalPosition().toPoint())
             event.accept()
@@ -727,46 +1095,73 @@ class RemiliaPet(QWidget):
 
     def _show_menu(self, global_pos: QPoint) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu { background: #2a2230; color: #f5e9ef; border: 1px solid #8a3a55; }"
-            "QMenu::item:selected { background: #6b2a40; }"
-            "QMenu::indicator:checked { background: #c45a78; border-radius: 2px; }"
-        )
-        act_draw = QAction("Draw", self)
-        act_reset = QAction("Reset position & size", self)
-        act_top = QAction("Always on top", self)
+        menu.setStyleSheet(MENU_STYLE)
+
+        act_draw = QAction("画画", self)
+        act_reset = QAction("重置位置和大小", self)
+
+        act_top = QAction("始终置顶", self)
         act_top.setCheckable(True)
         act_top.setChecked(self.always_on_top)
-        act_top.setToolTip("Stay above other windows on every desktop Space")
-        act_about = QAction("About", self)
-        act_quit = QAction("Quit", self)
+        act_top.setToolTip("在每个桌面 Space 保持在最前")
+
+        act_auto = QAction("自动画画", self)
+        act_auto.setCheckable(True)
+        act_auto.setChecked(self.auto_draw)
+        act_auto.setToolTip("隔一段时间自己掏笔画画")
+
+        act_welcome = QAction("离开回来打招呼", self)
+        act_welcome.setCheckable(True)
+        act_welcome.setChecked(self.welcome_back)
+        act_welcome.setToolTip("锁屏或唤醒后说「欢迎回来」")
+
+        act_rest = QAction(f"休息提醒（每 {self.rest_interval_min} 分钟）", self)
+        act_rest.setCheckable(True)
+        act_rest.setChecked(self.rest_reminder)
+        act_rest.setToolTip("久坐后轻声提醒你休息")
+
+        act_about = QAction("关于", self)
+        act_quit = QAction("退出", self)
+
         act_draw.triggered.connect(self.start_drawing)
         act_reset.triggered.connect(self.reset_pose)
         act_top.triggered.connect(self.set_always_on_top)
+        act_auto.triggered.connect(self.set_auto_draw)
+        act_welcome.triggered.connect(self.set_welcome_back)
+        act_rest.triggered.connect(self.set_rest_reminder)
         act_about.triggered.connect(self.show_about)
         act_quit.triggered.connect(self.quit_app)
+
         menu.addAction(act_draw)
         menu.addAction(act_reset)
         menu.addSeparator()
         menu.addAction(act_top)
+        menu.addAction(act_auto)
+        menu.addAction(act_welcome)
+        menu.addAction(act_rest)
         menu.addSeparator()
         menu.addAction(act_about)
         menu.addAction(act_quit)
         menu.exec(global_pos)
 
     def show_about(self) -> None:
+        today_m = format_minutes(self.live_today_seconds())
+        total_m = format_minutes(self.live_total_seconds())
         QMessageBox.information(
             self,
-            "About",
-            "Original author: bilibili ZanyZebra\n"
-            "This work is free. If you paid for it, request a refund.\n\n"
-            "macOS port: recreated from original assets and controls.",
+            "关于",
+            "原作者：bilibili ZanyZebra\n"
+            "本作品免费。若你付费购买，请申请退款。\n\n"
+            "macOS 移植版：基于原版资源与操作重制。\n\n"
+            f"今天陪伴：{today_m} 分钟\n"
+            f"累计陪伴：{total_m} 分钟",
         )
 
     def start_drawing(self) -> None:
         if self.busy:
             return
         self.busy = True
+        self._note_interaction()
         self.set_gif(DRAW_HOLD, force=True)
         QTimer.singleShot(900, self._drawing_expect)
 
@@ -806,6 +1201,8 @@ class RemiliaPet(QWidget):
                 self._artwork.show()
         self.busy = False
         self.set_gif(IDLE, force=True)
+        if self.auto_draw:
+            self._schedule_auto_draw()
 
     def quit_app(self) -> None:
         self._hide_companion_tip()
@@ -832,7 +1229,7 @@ def main() -> int:
     configure_mac_accessory()
 
     if not GIF_DIR.exists():
-        QMessageBox.critical(None, "Error", f"Assets not found:\n{GIF_DIR}")
+        QMessageBox.critical(None, "错误", f"找不到资源：\n{GIF_DIR}")
         return 1
 
     pet = RemiliaPet()
