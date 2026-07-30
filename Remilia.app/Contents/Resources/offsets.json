@@ -1,0 +1,30 @@
+{
+  "idle.gif": {
+    "x": 0,
+    "y": 0
+  },
+  "smug.gif": {
+    "x": 15,
+    "y": 0
+  },
+  "think.gif": {
+    "x": 0,
+    "y": -3
+  },
+  "pen_idle.gif": {
+    "x": 0,
+    "y": -5
+  },
+  "expect.gif": {
+    "x": 0,
+    "y": -5
+  },
+  "draw_continuous.gif": {
+    "x": -39,
+    "y": 4
+  },
+  "draw_intermittent.gif": {
+    "x": -45,
+    "y": -10
+  }
+}

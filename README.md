@@ -1,108 +1,55 @@
-# Remilia Desktop Pet / 蕾米桌宠
+# Remilia / 小蕾米桌宠（macOS）
 
-macOS port of the original Windows Remilia pet (author: [bilibili ZanyZebra](https://space.bilibili.com/)).
+原 Windows 版蕾米桌宠的 **macOS 移植版**。
 
-原 Windows 版蕾米桌宠的 macOS 移植（原作者：bilibili ZanyZebra）。
+## 原作者注明
 
----
+| | |
+|------|------|
+| **原作者** | [ZanyZebra](https://space.bilibili.com/3493128021478349/)（bilibili） |
+| **原作品** | Windows 版蕾米 / 小蕾米桌宠（资源与交互设计归原作者） |
+| **本仓库** | macOS 移植与后续功能（悬停陪伴、菜单开关等） |
+| **声明** | 本作品免费。若你付费购买，请申请退款。 |
 
-## English
-
-### Requirements
-
-- macOS 13+
-- Python 3.12+ (for running from source), or use the packaged `.app`
-
-### Run
-
-Double-click `start.command`, or:
-
-```bash
-./start.command
-```
-
-From source:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python main.py
-```
-
-If a packaged app already exists, `start.command` prefers `dist/Remilia.app`.  
-To force the Python entrypoint: `REMILIA_USE_PYTHON=1 ./start.command`
-
-### Controls
-
-| Action | Effect |
-|--------|--------|
-| Left drag | Move |
-| Left click | Reaction |
-| Left double-click | Switch expression |
-| Scroll wheel | Scale |
-| Right-click → Draw | Drawing animation, then random artwork |
-| Right-click → Reset position & size | Bottom-right, scale 100% |
-| Right-click → Always on top | Pin above windows on every desktop Space |
-| Right-click → About | Credits |
-| Right-click → Quit | Save and exit |
-
-Settings: `settings.json` (dev) or `~/Library/Application Support/Remilia/settings.json` (`.app`).
-
-### Build `.app`
-
-```bash
-./build_app.sh
-```
-
-Output: `dist/Remilia.app`
-
-No Dock icon (`LSUIElement`). Quit from the right-click menu.
-
-The build script keeps the Python venv under `~/.cache/remilia/` (avoids iCloud sync issues) and defaults to the Tsinghua PyPI mirror.
-
-### Layout
-
-```
-.
-├── main.py           # App entry
-├── start.command     # Launcher
-├── build_app.sh      # Build Remilia.app
-├── remilia.spec      # PyInstaller spec
-├── requirements.txt
-├── offsets.json      # GIF position offsets
-├── assets/           # gif / pics / icon
-└── 蕾米桌宠pc/       # Original Windows build (local only, gitignored)
-```
+无边框透明桌宠，不占用 Dock（`LSUIElement`），可置顶并出现在每个桌面 Space / 全屏应用上。
 
 ---
 
-## 中文
+## 普通用户：直接运行
 
-### 环境要求
+仓库**根目录**下的 [`Remilia.app`](./Remilia.app) 即为可运行程序：
 
-- macOS 13+
-- 从源码运行需要 Python 3.12+；也可以直接用打包好的 `.app`
+1. 下载根目录的 **`Remilia.app`**
+2. **双击即可运行**，无需安装 Python，也无需执行其它脚本
 
-### 运行
+> 只需这一个 `.app`；不必进入 `dist/` 或自行打包。
 
-双击 `start.command`，或：
+### 若系统提示「无法验证开发者」
 
-```bash
-./start.command
-```
+本应用默认未做 Apple 公证。第一次打开可以：
 
-源码运行：
+- 右键点击 `Remilia.app` → **打开** → 仍要打开  
+- 或到 **系统设置 → 隐私与安全性** 中允许打开
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python main.py
-```
+退出请右键小蕾米 → **退出**（没有 Dock 图标）。
 
-若已存在打包应用，`start.command` 会优先打开 `dist/Remilia.app`。  
-强制用 Python 启动：`REMILIA_USE_PYTHON=1 ./start.command`
+---
 
-### 操作
+## 功能
+
+- 拖拽移动、单击反应、双击切换表情、滚轮缩放
+- 画画动画结束后弹出随机作品
+- 悬停气泡：陪伴时长（今天 / 一共）+ 随机碎碎念
+- 按时段问候（早 / 中 / 晚）；久坐会换一句台词或表情
+- 可在菜单中开关：
+  - **始终置顶**
+  - **自动画画**（隔一段时间自己掏笔）
+  - **离开回来打招呼**（锁屏/唤醒后欢迎回来）
+  - **休息提醒**（默认每 45 分钟轻提示一句）
+
+---
+
+## 操作
 
 | 操作 | 效果 |
 |------|------|
@@ -110,13 +57,45 @@ python3 -m venv .venv
 | 左键单击 | 随机表情反馈 |
 | 左键双击 | 切换表情 |
 | 滚轮 | 缩放 |
-| 右键 → Draw | 绘画动画，然后弹出随机作品 |
-| 右键 → Reset position & size | 重置到右下角，缩放 100% |
-| 右键 → Always on top | 置顶，并在所有桌面 Space 显示 |
-| 右键 → About | 关于 |
-| 右键 → Quit | 保存并退出 |
+| 鼠标悬停 | 显示陪伴时长 / 碎碎念 |
+| 右键 → 画画 | 绘画动画，然后弹出随机作品 |
+| 右键 → 重置位置和大小 | 回到主屏右下角，缩放 100% |
+| 右键 → 始终置顶 | 置顶，并在所有 Space 显示 |
+| 右键 → 自动画画 | 开关自动画画 |
+| 右键 → 离开回来打招呼 | 开关锁屏/唤醒问候 |
+| 右键 → 休息提醒 | 开关久坐轻提示 |
+| 右键 → 关于 | 作者信息与陪伴时长 |
+| 右键 → 退出 | 保存并退出 |
 
-设置文件：开发模式为 `settings.json`；`.app` 为 `~/Library/Application Support/Remilia/settings.json`。
+设置文件：
+
+- 打包版 `.app`：`~/Library/Application Support/Remilia/settings.json`
+- 源码运行：项目目录下的 `settings.json`
+
+---
+
+## 开发者：从源码运行
+
+环境：macOS 13+，Python 3.12+（推荐 3.13）。
+
+```bash
+./start.command
+```
+
+若本地已有 `dist/Remilia.app`，`start.command` 会优先打开它。强制用源码：
+
+```bash
+REMILIA_USE_PYTHON=1 ./start.command
+```
+
+或手动：
+
+```bash
+# 虚拟环境默认放在 ~/.cache/remilia/venv（避免 iCloud 路径问题）
+python3 -m venv ~/.cache/remilia/venv
+~/.cache/remilia/venv/bin/pip install -r requirements.txt
+~/.cache/remilia/venv/bin/python main.py
+```
 
 ### 打包 `.app`
 
@@ -124,22 +103,69 @@ python3 -m venv .venv
 ./build_app.sh
 ```
 
-产物：`dist/Remilia.app`
+产物默认在 `dist/Remilia.app`。若要更新根目录供用户直接下载的版本，把打包结果复制到仓库根目录：
 
-无 Dock 图标（`LSUIElement`），请从右键菜单退出。
+```bash
+./build_app.sh
+rm -rf Remilia.app && cp -R dist/Remilia.app ./Remilia.app
+```
 
-构建脚本会把虚拟环境放在 `~/.cache/remilia/`（避免 iCloud 同步拖慢），默认使用清华 PyPI 镜像。
+同目录下的 `dist/Remilia/` 是 PyInstaller 中间目录，**分发时只需 `.app`**。
 
-### 目录结构
+构建脚本会把 venv 放在 `~/.cache/remilia/`，默认使用清华 PyPI 镜像。
+
+---
+
+## 目录结构
 
 ```
 .
-├── main.py           # 程序入口
-├── start.command     # 启动脚本
-├── build_app.sh      # 打包 Remilia.app
-├── remilia.spec      # PyInstaller 配置
+├── Remilia.app        # 可直接双击运行（普通用户下载这个即可）
+├── main.py            # 程序入口
+├── start.command      # 启动（优先 dist/.app，否则源码）
+├── build_app.sh       # 打包 Remilia.app
+├── remilia.spec       # PyInstaller 配置
 ├── requirements.txt
-├── offsets.json      # GIF 位置偏移
-├── assets/           # gif / pics / 图标
-└── 蕾米桌宠pc/       # 原 Windows 成品（仅本地，已 gitignore）
+├── offsets.json       # GIF 位置偏移
+├── assets/            # gif / pics / 图标
+├── build/             # 打包中间产物（gitignore）
+└── dist/              # 打包输出（gitignore）
 ```
+
+---
+
+## English
+
+### Credits
+
+- **Original author:** [ZanyZebra](https://space.bilibili.com/3493128021478349/) (bilibili) — Windows Remilia desktop pet
+- **This repo:** macOS port and later features
+- Free software — if you paid for it, request a refund
+
+### End users
+
+Download the **`Remilia.app`** from the root directory，double-click to run. No Python install required.
+
+If macOS blocks an unsigned app: right-click → **Open**, or allow it under **System Settings → Privacy & Security**. Quit from the pet’s right-click menu (no Dock icon).
+
+### Features
+
+Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips (today / total + chatter), time-of-day greetings, and optional auto-draw / welcome-back / rest reminders.
+
+### Develop
+
+macOS 13+, Python 3.12+.
+
+```bash
+./start.command
+# or force source:
+REMILIA_USE_PYTHON=1 ./start.command
+```
+
+Build:
+
+```bash
+./build_app.sh   # → dist/Remilia.app
+```
+
+Ship only `Remilia.app`. Settings live in `~/Library/Application Support/Remilia/settings.json` for the packaged app.
