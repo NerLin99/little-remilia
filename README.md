@@ -19,7 +19,7 @@
 
 仓库**根目录**下的 [`Remilia.app`](./Remilia.app) 即为可运行程序：
 
-1. 下载根目录的 **`Remilia.app`**
+1. 下载根目录的 **`Remilia.app`**, 或者[在release中下载](https://github.com/NerLin99/little-remilia/releases/tag/V1.0.0)
 2. **双击即可运行**，无需安装 Python，也无需执行其它脚本
 
 > 只需这一个 `.app`；不必进入 `dist/` 或自行打包。
