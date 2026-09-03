@@ -6,7 +6,9 @@ __pycache__/
 settings.json
 build/
 dist/
+Remilia.app/
 build_icons/
+settings.json.tmp
 
 # Original Windows package (keep locally, don't track)
 蕾米桌宠pc/

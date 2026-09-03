@@ -17,18 +17,18 @@
 
 ## 普通用户：直接运行
 
-仓库**根目录**下的 [`Remilia.app`](./Remilia.app) 即为可运行程序：
+从 [GitHub Release](https://github.com/NerLin99/little-remilia/releases) 下载 **`Remilia.app`**：
 
-1. 下载根目录的 **`Remilia.app`**, 或者[在release中下载](https://github.com/NerLin99/little-remilia/releases/tag/V1.0.0)
+1. 下载最新 Release 里的 `Remilia.app`（压缩包解压后即可）
 2. **双击即可运行**，无需安装 Python，也无需执行其它脚本
 
-> 只需这一个 `.app`；不必进入 `dist/` 或自行打包。
+> 只需这一个 `.app`；仓库源码里不再附带构建产物。
 
 ### 若系统提示「无法验证开发者」
 
 本应用默认未做 Apple 公证。第一次打开可以：
 
-- 右键点击 `Remilia.app` → **打开** → 仍要打开  
+- 右键点击 `Remilia.app` → **打开** → 仍要打开
 - 或到 **系统设置 → 隐私与安全性** 中允许打开
 
 退出请右键小蕾米 → **退出**（没有 Dock 图标）。
@@ -103,12 +103,7 @@ python3 -m venv ~/.cache/remilia/venv
 ./build_app.sh
 ```
 
-产物默认在 `dist/Remilia.app`。若要更新根目录供用户直接下载的版本，把打包结果复制到仓库根目录：
-
-```bash
-./build_app.sh
-rm -rf Remilia.app && cp -R dist/Remilia.app ./Remilia.app
-```
+产物默认在 `dist/Remilia.app`，仅用于本地运行或上传到 Release，**不要提交进 Git 仓库**。
 
 同目录下的 `dist/Remilia/` 是 PyInstaller 中间目录，**分发时只需 `.app`**。
 
@@ -120,8 +115,16 @@ rm -rf Remilia.app && cp -R dist/Remilia.app ./Remilia.app
 
 ```
 .
-├── Remilia.app        # 可直接双击运行（普通用户下载这个即可）
-├── main.py            # 程序入口
+├── main.py            # 程序入口（转发到 remilia.app.main）
+├── remilia/           # 源码包
+│   ├── app.py         # 组装 QApplication 与桌宠
+│   ├── pet_widget.py  # 桌宠窗口与交互
+│   ├── behavior.py    # 陪伴计时 / 文案纯逻辑
+│   ├── settings.py    # 配置读写（原子写）
+│   ├── macos.py       # macOS 原生适配
+│   ├── logging.py     # 统一日志
+│   ├── content/       # dialogue.py 文案与纯函数
+│   └── widgets/       # companion_tip / artwork_popup
 ├── start.command      # 启动（优先 dist/.app，否则源码）
 ├── build_app.sh       # 打包 Remilia.app
 ├── remilia.spec       # PyInstaller 配置
@@ -144,7 +147,7 @@ rm -rf Remilia.app && cp -R dist/Remilia.app ./Remilia.app
 
 ### End users
 
-Download the **`Remilia.app`** from the root directory，double-click to run. No Python install required.
+Download **`Remilia.app`** from the latest [GitHub Release](https://github.com/NerLin99/little-remilia/releases), then double-click to run. No Python install required.
 
 If macOS blocks an unsigned app: right-click → **Open**, or allow it under **System Settings → Privacy & Security**. Quit from the pet’s right-click menu (no Dock icon).
 
