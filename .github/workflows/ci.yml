@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Build app
+        run: |
+          python -m PyInstaller --noconfirm --clean remilia.spec
+          xattr -cr dist/Remilia.app
+          codesign --force --deep -s - dist/Remilia.app
+          codesign --verify --deep --strict dist/Remilia.app
+      - name: Archive app
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Remilia.app Remilia-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Remilia-macOS
+          path: Remilia-macOS.zip
+          if-no-files-found: error

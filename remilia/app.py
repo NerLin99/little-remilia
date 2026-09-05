@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import sys
+import logging
 
 from remilia.logging import configure_logging
 from remilia.macos import configure_mac_accessory, ensure_qt_plugin_path
+from remilia.resources import validate_resources
+
+log = logging.getLogger(__name__)
 
 
 def main() -> int:
@@ -16,7 +20,7 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from remilia.pet_widget import RemiliaPet
-    from remilia.settings import GIF_DIR
+    from remilia.settings import APP_DIR
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -25,8 +29,11 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(True)
     configure_mac_accessory()
 
-    if not GIF_DIR.exists():
-        QMessageBox.critical(None, "错误", f"找不到资源：\n{GIF_DIR}")
+    resource_problems = validate_resources(APP_DIR)
+    if resource_problems:
+        detail = "\n".join(f"• {problem}" for problem in resource_problems)
+        log.error("Resource validation failed:\n%s", detail)
+        QMessageBox.critical(None, "资源不完整", f"小蕾米无法启动：\n\n{detail}")
         return 1
 
     pet = RemiliaPet()

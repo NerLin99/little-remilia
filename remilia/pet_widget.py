@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import random
 import time
+import logging
 from datetime import date
 
 from PySide6.QtCore import QPoint, QSize, QTimer, Qt
-from PySide6.QtGui import QAction, QIcon, QMovie, QPixmap
-from PySide6.QtWidgets import QApplication, QLabel, QMenu, QMessageBox, QWidget
+from PySide6.QtGui import QIcon, QMovie, QPixmap, QRegion, QTransform
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QWidget
 
 from remilia import behavior
 from remilia.content.dialogue import (
@@ -18,11 +19,28 @@ from remilia.content.dialogue import (
     greeting_lines_for_period,
     period_of_day,
 )
+from remilia.diagnostics import diagnostic_text
 from remilia.macos import (
     apply_mac_pin_all_spaces,
     install_lock_observer,
     remove_lock_observer,
     resign_key_quietly,
+)
+from remilia.preferences import (
+    DEFAULT_REST_INTERVAL_MIN,
+    auto_draw_range,
+    bounded_bool,
+    bounded_float,
+    bounded_int,
+    mapping_value,
+)
+from remilia.resources import (
+    CLICK_REACTIONS,
+    DRAW_ANIMS,
+    DRAW_EXPECT,
+    DRAW_HOLD,
+    EXPRESSIONS,
+    IDLE,
 )
 from remilia.settings import (
     APP_DIR,
@@ -33,15 +51,12 @@ from remilia.settings import (
     load_json,
     save_json,
 )
+from remilia.state import PetState
 from remilia.widgets.artwork_popup import ArtworkPopup
 from remilia.widgets.companion_tip import CompanionTip
+from remilia.widgets.pet_menu import PetMenu
 
-IDLE = "idle.gif"
-EXPRESSIONS = ["idle.gif", "smug.gif", "think.gif", "expect.gif"]
-CLICK_REACTIONS = ["smug.gif", "think.gif", "expect.gif"]
-DRAW_HOLD = "pen_idle.gif"
-DRAW_EXPECT = "expect.gif"
-DRAW_ANIMS = ["draw_continuous.gif", "draw_intermittent.gif"]
+log = logging.getLogger(__name__)
 
 MIN_SCALE = 0.4
 MAX_SCALE = 2.5
@@ -49,38 +64,34 @@ SCALE_STEP = 0.08
 BASE_W, BASE_H = 257, 278
 
 # Feature defaults / timing
-DEFAULT_REST_INTERVAL_MIN = 45
 SITTING_IDLE_MIN = 30
-AUTO_DRAW_MIN_MS = 10 * 60 * 1000
-AUTO_DRAW_MAX_MS = 18 * 60 * 1000
 TIME_FLUSH_MS = 60 * 1000
-
-MENU_STYLE = (
-    "QMenu { background: #2a2230; color: #f5e9ef; border: 1px solid #8a3a55; }"
-    "QMenu::item:selected { background: #6b2a40; }"
-    "QMenu::indicator:checked { background: #c45a78; border-radius: 2px; }"
-)
-
 
 class RemiliaPet(QWidget):
     def __init__(self):
         super().__init__()
-        settings = load_json(SETTINGS_PATH, {})
-        self.offsets = load_json(OFFSET_PATH, {})
+        settings = mapping_value(load_json(SETTINGS_PATH, {}))
+        self.offsets = mapping_value(load_json(OFFSET_PATH, {}))
 
-        self.scale = float(settings.get("scale", 1.0) or 1.0)
-        self.scale = max(MIN_SCALE, min(MAX_SCALE, self.scale))
-        self.always_on_top = bool(settings.get("always_on_top", True))
-        self.auto_draw = bool(settings.get("auto_draw", False))
-        self.welcome_back = bool(settings.get("welcome_back", True))
-        self.rest_reminder = bool(settings.get("rest_reminder", True))
-        self.rest_interval_min = int(
-            settings.get("rest_interval_min", DEFAULT_REST_INTERVAL_MIN) or DEFAULT_REST_INTERVAL_MIN
+        self.scale = bounded_float(settings.get("scale"), 1.0, MIN_SCALE, MAX_SCALE)
+        self.always_on_top = bounded_bool(settings.get("always_on_top"), True)
+        self.auto_draw = bounded_bool(settings.get("auto_draw"), False)
+        self.welcome_back = bounded_bool(settings.get("welcome_back"), True)
+        self.rest_reminder = bounded_bool(settings.get("rest_reminder"), True)
+        self.quiet_mode = bounded_bool(settings.get("quiet_mode"), False)
+        self.launch_greeting = bounded_bool(settings.get("launch_greeting"), True)
+        self.precise_hit_area = bounded_bool(settings.get("precise_hit_area"), True)
+        self.rest_interval_min = bounded_int(
+            settings.get("rest_interval_min"), DEFAULT_REST_INTERVAL_MIN, 15, 180
         )
-        self.rest_interval_min = max(15, min(180, self.rest_interval_min))
+        self.auto_draw_min_min, self.auto_draw_max_min = auto_draw_range(settings)
 
-        self.total_seconds = float(settings.get("total_seconds", 0) or 0)
-        self.today_seconds = float(settings.get("today_seconds", 0) or 0)
+        self.total_seconds = bounded_float(
+            settings.get("total_seconds"), 0.0, 0.0, 1_000_000_000_000.0
+        )
+        self.today_seconds = bounded_float(
+            settings.get("today_seconds"), 0.0, 0.0, 86_400.0
+        )
         self.today_date = str(settings.get("today_date") or date.today().isoformat())
         self._check_day_rollover()
 
@@ -88,7 +99,7 @@ class RemiliaPet(QWidget):
         self.anchor = QPoint(0, 0)
         self.dragging = False
         self.drag_offset = QPoint()
-        self.busy = False
+        self.state = PetState.IDLE
         self._click_armed = False
         self._expr_index = 0
         self._artwork: ArtworkPopup | None = None
@@ -103,6 +114,8 @@ class RemiliaPet(QWidget):
         self._last_welcome_at = 0.0
         self._greeted_period = period_of_day()
         self._movies: dict[str, QMovie] = {}
+        self._native_sizes: dict[str, QSize] = {}
+        self._native_regions: dict[str, QRegion] = {}
         self._click_timer = QTimer(self)
         self._click_timer.setSingleShot(True)
         self._click_timer.setInterval(220)
@@ -161,6 +174,10 @@ class RemiliaPet(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state_changed)
+            app.screenAdded.connect(self._on_screen_added)
+            app.screenRemoved.connect(self._on_screen_layout_changed)
+            for screen in app.screens():
+                screen.availableGeometryChanged.connect(self._on_screen_layout_changed)
 
         self._install_lock_observer()
         self._sync_feature_timers()
@@ -180,6 +197,10 @@ class RemiliaPet(QWidget):
         if re_show:
             self.show()
             QTimer.singleShot(0, lambda: self._reassert_pin(bring_forward=True))
+
+    @property
+    def busy(self) -> bool:
+        return self.state.is_busy
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -215,6 +236,47 @@ class RemiliaPet(QWidget):
 
     def set_auto_draw(self, enabled: bool) -> None:
         self.auto_draw = bool(enabled)
+        self._sync_feature_timers()
+        self.save_settings()
+
+    def set_quiet_mode(self, enabled: bool) -> None:
+        self.quiet_mode = bool(enabled)
+        self._sync_feature_timers()
+        self.save_settings()
+
+    def set_launch_greeting(self, enabled: bool) -> None:
+        self.launch_greeting = bool(enabled)
+        self.save_settings()
+
+    def set_precise_hit_area(self, enabled: bool) -> None:
+        self.precise_hit_area = bool(enabled)
+        self._apply_input_mask()
+        self.save_settings()
+
+    def set_scale(self, scale: float) -> None:
+        new_scale = round(bounded_float(scale, 1.0, MIN_SCALE, MAX_SCALE), 3)
+        if abs(new_scale - self.scale) < 1e-6:
+            return
+        # Keep the character's feet (bottom-center) anchored while resizing.
+        feet = QPoint(
+            self.pos().x() + self.width() // 2,
+            self.pos().y() + self.height(),
+        )
+        self.scale = new_scale
+        self.set_gif(self.current_gif, force=True)
+        self.move(QPoint(feet.x() - self.width() // 2, feet.y() - self.height()))
+        self.sync_anchor_from_pos()
+        self.save_settings()
+
+    def set_rest_interval(self, minutes: int) -> None:
+        self.rest_interval_min = bounded_int(minutes, DEFAULT_REST_INTERVAL_MIN, 15, 180)
+        self._sync_feature_timers()
+        self.save_settings()
+
+    def set_auto_draw_range(self, minimum: int, maximum: int) -> None:
+        values = {"auto_draw_min_min": minimum, "auto_draw_max_min": maximum}
+        self.auto_draw_min_min, self.auto_draw_max_min = auto_draw_range(values)
+        self._auto_draw_timer.stop()
         self._sync_feature_timers()
         self.save_settings()
 
@@ -293,11 +355,13 @@ class RemiliaPet(QWidget):
     def _startup_greeting(self) -> None:
         period = period_of_day()
         self._greeted_period = period
+        if self.quiet_mode or not self.launch_greeting:
+            return
         line = random.choice(greeting_lines_for_period(period))
         self._announce(line, expression=random.choice(CLICK_REACTIONS))
 
     def _maybe_period_greeting(self) -> None:
-        if self.busy or self.dragging or self._screen_locked:
+        if self.quiet_mode or self.busy or self.dragging or self._screen_locked:
             return
         period = period_of_day()
         if period == self._greeted_period:
@@ -307,7 +371,13 @@ class RemiliaPet(QWidget):
         self._announce(line, expression=random.choice(CLICK_REACTIONS))
 
     def _maybe_sitting_nudge(self) -> None:
-        if self.busy or self.dragging or self._screen_locked or self._hovering:
+        if (
+            self.quiet_mode
+            or self.busy
+            or self.dragging
+            or self._screen_locked
+            or self._hovering
+        ):
             return
         idle_min = (time.monotonic() - self._last_interact) / 60.0
         if idle_min < SITTING_IDLE_MIN:
@@ -322,13 +392,13 @@ class RemiliaPet(QWidget):
         )
 
     def _sync_feature_timers(self) -> None:
-        if self.auto_draw:
+        if self.auto_draw and not self.quiet_mode:
             if not self._auto_draw_timer.isActive():
                 self._schedule_auto_draw()
         else:
             self._auto_draw_timer.stop()
 
-        if self.rest_reminder:
+        if self.rest_reminder and not self.quiet_mode:
             interval_ms = self.rest_interval_min * 60 * 1000
             if self._rest_timer.interval() != interval_ms or not self._rest_timer.isActive():
                 self._rest_timer.setInterval(interval_ms)
@@ -337,19 +407,34 @@ class RemiliaPet(QWidget):
             self._rest_timer.stop()
 
     def _schedule_auto_draw(self) -> None:
-        if not self.auto_draw:
+        if not self.auto_draw or self.quiet_mode:
             self._auto_draw_timer.stop()
             return
-        delay = random.randint(AUTO_DRAW_MIN_MS, AUTO_DRAW_MAX_MS)
+        delay = random.randint(
+            self.auto_draw_min_min * 60 * 1000,
+            self.auto_draw_max_min * 60 * 1000,
+        )
         self._auto_draw_timer.start(delay)
 
     def _on_auto_draw(self) -> None:
-        if self.auto_draw and not self.busy and not self.dragging and not self._screen_locked:
+        if (
+            self.auto_draw
+            and not self.quiet_mode
+            and not self.busy
+            and not self.dragging
+            and not self._screen_locked
+        ):
             self.start_drawing()
         self._schedule_auto_draw()
 
     def _on_rest_reminder(self) -> None:
-        if not self.rest_reminder or self.busy or self.dragging or self._screen_locked:
+        if (
+            not self.rest_reminder
+            or self.quiet_mode
+            or self.busy
+            or self.dragging
+            or self._screen_locked
+        ):
             return
         self._announce(
             random.choice(REST_LINES),
@@ -368,15 +453,15 @@ class RemiliaPet(QWidget):
         was_locked = self._screen_locked
         self._screen_locked = False
         self._session_started = time.monotonic()
-        if was_locked and self.welcome_back:
+        if was_locked and self.welcome_back and not self.quiet_mode:
             QTimer.singleShot(600, self._do_welcome_back)
 
     def _on_system_wake(self) -> None:
-        if self.welcome_back and not self._screen_locked:
+        if self.welcome_back and not self.quiet_mode and not self._screen_locked:
             QTimer.singleShot(800, self._do_welcome_back)
 
     def _do_welcome_back(self) -> None:
-        if not self.welcome_back or self.busy or self.dragging:
+        if not self.welcome_back or self.quiet_mode or self.busy or self.dragging:
             return
         now = time.monotonic()
         if now - self._last_welcome_at < 8.0:
@@ -392,19 +477,94 @@ class RemiliaPet(QWidget):
     def _preload_movies(self) -> None:
         for path in sorted(GIF_DIR.glob("*.gif")):
             movie = QMovie(str(path))
+            if not movie.isValid():
+                log.error("Skipping invalid animation: %s", path)
+                continue
             movie.setCacheMode(QMovie.CacheMode.CacheAll)
+            # Record the native (unscaled) frame size once; scaling always
+            # derives from this so repeated resizes can never accumulate.
+            frame = movie.currentPixmap()
+            if frame.isNull():
+                movie.jumpToFrame(0)
+                frame = movie.currentPixmap()
+            if not frame.isNull():
+                self._native_sizes[path.name] = frame.size()
             self._movies[path.name] = movie
+
+    def _scaled_size(self, name: str) -> QSize:
+        """Target size for an animation, computed from its native size."""
+        base = self._native_sizes.get(name)
+        if base is None or base.isEmpty():
+            return QSize(int(BASE_W * self.scale), int(BASE_H * self.scale))
+        return QSize(round(base.width() * self.scale), round(base.height() * self.scale))
+
+    def _native_region(self, name: str) -> QRegion | None:
+        """Union of every frame's opaque outline for one GIF, built once."""
+        region = self._native_regions.get(name)
+        if region is not None:
+            return region
+        path = GIF_DIR / name
+        if not path.is_file():
+            return None
+        probe = QMovie(str(path))
+        if not probe.isValid():
+            return None
+        probe.setCacheMode(QMovie.CacheMode.CacheAll)
+        union = QRegion()
+        for frame in range(probe.frameCount()):
+            if probe.jumpToFrame(frame):
+                pixmap = probe.currentPixmap()
+                if not pixmap.isNull():
+                    union = union.united(QRegion(pixmap.mask()))
+        if union.isEmpty():
+            return None
+        self._native_regions[name] = union
+        return union
+
+    def _apply_input_mask(self) -> None:
+        """Apply a static union silhouette, refreshed only on GIF/size changes."""
+        if not self.precise_hit_area:
+            self.clearMask()
+            return
+        name = self.current_gif
+        region = self._native_region(name)
+        base = self._native_sizes.get(name)
+        if region is None or base is None or base.isEmpty():
+            self.clearMask()
+            return
+        target = self._scaled_size(name)
+        transform = QTransform()
+        transform.scale(target.width() / base.width(), target.height() / base.height())
+        scaled = transform.map(region)
+        # Grow one pixel outward so smoothed semi-transparent edges aren't clipped.
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            scaled = scaled.united(scaled.translated(dx, dy))
+        self.setMask(scaled)
+
+    def _on_screen_added(self, screen) -> None:
+        screen.availableGeometryChanged.connect(self._on_screen_layout_changed)
+        self._on_screen_layout_changed()
+
+    def _on_screen_layout_changed(self, *_args) -> None:
+        QTimer.singleShot(0, self._ensure_visible_on_screen)
+
+    def _ensure_visible_on_screen(self) -> None:
+        self.sync_anchor_from_pos()
+        corrected = self._clamp_anchor(self.anchor, self.width(), self.height())
+        if corrected != self.anchor:
+            self.anchor = corrected
+            self.move(self.anchor + self.offset_for(self.current_gif))
+            self.save_settings()
 
     def _place_initial(self, settings: dict) -> None:
         screen = QApplication.primaryScreen().availableGeometry()
         w = int(BASE_W * self.scale)
         h = int(BASE_H * self.scale)
-        x = settings.get("x")
-        y = settings.get("y")
-        if x is None or y is None:
-            x = screen.right() - w - 40
-            y = screen.bottom() - h - 40
-        self.anchor = QPoint(int(x), int(y))
+        default_x = screen.right() - w - 40
+        default_y = screen.bottom() - h - 40
+        x = bounded_int(settings.get("x"), default_x, -1_000_000, 1_000_000)
+        y = bounded_int(settings.get("y"), default_y, -1_000_000, 1_000_000)
+        self.anchor = QPoint(x, y)
         self.anchor = self._clamp_anchor(self.anchor, w, h)
         self.move(self.anchor)
 
@@ -425,14 +585,18 @@ class RemiliaPet(QWidget):
         return QPoint(screen.right() - w - 40, screen.bottom() - h - 40)
 
     def offset_for(self, name: str) -> QPoint:
-        data = self.offsets.get(name, {"x": 0, "y": 0})
-        return QPoint(int(data.get("x", 0) * self.scale), int(data.get("y", 0) * self.scale))
+        data = mapping_value(self.offsets.get(name))
+        x = bounded_float(data.get("x"), 0.0, -1_000_000.0, 1_000_000.0)
+        y = bounded_float(data.get("y"), 0.0, -1_000_000.0, 1_000_000.0)
+        return QPoint(int(x * self.scale), int(y * self.scale))
 
     def set_gif(self, name: str, force: bool = False) -> None:
-        if not force and (self.busy and name not in DRAW_ANIMS + [DRAW_HOLD, DRAW_EXPECT]):
+        drawing_gifs = (*DRAW_ANIMS, DRAW_HOLD, DRAW_EXPECT)
+        if not force and self.busy and name not in drawing_gifs:
             return
         movie = self._movies.get(name)
         if movie is None:
+            log.error("Animation is unavailable: %s", name)
             return
 
         old = self.label.movie()
@@ -440,13 +604,14 @@ class RemiliaPet(QWidget):
             old.stop()
 
         self.current_gif = name
-        frame = movie.currentPixmap()
-        if frame.isNull():
-            movie.jumpToFrame(0)
+        if self._native_sizes.get(name) is None:
             frame = movie.currentPixmap()
-        fw = max(1, frame.width())
-        fh = max(1, frame.height())
-        target = QSize(int(fw * self.scale), int(fh * self.scale))
+            if frame.isNull():
+                movie.jumpToFrame(0)
+                frame = movie.currentPixmap()
+            if not frame.isNull():
+                self._native_sizes[name] = frame.size()
+        target = self._scaled_size(name)
         movie.setScaledSize(target)
 
         self.label.setMovie(movie)
@@ -455,6 +620,7 @@ class RemiliaPet(QWidget):
         off = self.offset_for(name)
         self.move(self.anchor + off)
         movie.start()
+        self._apply_input_mask()
 
     def sync_anchor_from_pos(self) -> None:
         off = self.offset_for(self.current_gif)
@@ -472,9 +638,14 @@ class RemiliaPet(QWidget):
                 "scale": round(self.scale, 3),
                 "always_on_top": self.always_on_top,
                 "auto_draw": self.auto_draw,
+                "auto_draw_min_min": self.auto_draw_min_min,
+                "auto_draw_max_min": self.auto_draw_max_min,
                 "welcome_back": self.welcome_back,
                 "rest_reminder": self.rest_reminder,
                 "rest_interval_min": self.rest_interval_min,
+                "quiet_mode": self.quiet_mode,
+                "launch_greeting": self.launch_greeting,
+                "precise_hit_area": self.precise_hit_area,
                 "total_seconds": round(self.total_seconds, 1),
                 "today_seconds": round(self.today_seconds, 1),
                 "today_date": self.today_date,
@@ -487,12 +658,12 @@ class RemiliaPet(QWidget):
         w = int(BASE_W * self.scale)
         h = int(BASE_H * self.scale)
         self.anchor = QPoint(screen.right() - w - 40, screen.bottom() - h - 40)
-        self.busy = False
+        self.state = PetState.IDLE
         self.set_gif(IDLE, force=True)
         self.save_settings()
 
     def _maybe_idle_fidget(self) -> None:
-        if self.busy or self.dragging or self.current_gif != IDLE:
+        if self.quiet_mode or self.busy or self.dragging or self.current_gif != IDLE:
             return
         if random.random() < 0.35:
             reaction = random.choice(CLICK_REACTIONS)
@@ -598,17 +769,10 @@ class RemiliaPet(QWidget):
         delta = event.angleDelta().y()
         if delta == 0:
             return
-        old_scale = self.scale
         if delta > 0:
-            self.scale = min(MAX_SCALE, self.scale + SCALE_STEP)
+            self.set_scale(self.scale + SCALE_STEP)
         else:
-            self.scale = max(MIN_SCALE, self.scale - SCALE_STEP)
-        if abs(self.scale - old_scale) < 1e-6:
-            return
-        # Keep anchor stable while scaling
-        self.sync_anchor_from_pos()
-        self.set_gif(self.current_gif, force=True)
-        self.save_settings()
+            self.set_scale(self.scale - SCALE_STEP)
         event.accept()
 
     def _on_click(self) -> None:
@@ -617,54 +781,7 @@ class RemiliaPet(QWidget):
         QTimer.singleShot(2200, lambda: self._return_idle_if_idle(reaction))
 
     def _show_menu(self, global_pos: QPoint) -> None:
-        menu = QMenu(self)
-        menu.setStyleSheet(MENU_STYLE)
-
-        act_draw = QAction("画画", self)
-        act_reset = QAction("重置位置和大小", self)
-
-        act_top = QAction("始终置顶", self)
-        act_top.setCheckable(True)
-        act_top.setChecked(self.always_on_top)
-        act_top.setToolTip("在每个桌面 Space 保持在最前")
-
-        act_auto = QAction("自动画画", self)
-        act_auto.setCheckable(True)
-        act_auto.setChecked(self.auto_draw)
-        act_auto.setToolTip("隔一段时间自己掏笔画画")
-
-        act_welcome = QAction("离开回来打招呼", self)
-        act_welcome.setCheckable(True)
-        act_welcome.setChecked(self.welcome_back)
-        act_welcome.setToolTip("锁屏或唤醒后说「欢迎回来」")
-
-        act_rest = QAction(f"休息提醒（每 {self.rest_interval_min} 分钟）", self)
-        act_rest.setCheckable(True)
-        act_rest.setChecked(self.rest_reminder)
-        act_rest.setToolTip("久坐后轻声提醒你休息")
-
-        act_about = QAction("关于", self)
-        act_quit = QAction("退出", self)
-
-        act_draw.triggered.connect(self.start_drawing)
-        act_reset.triggered.connect(self.reset_pose)
-        act_top.triggered.connect(self.set_always_on_top)
-        act_auto.triggered.connect(self.set_auto_draw)
-        act_welcome.triggered.connect(self.set_welcome_back)
-        act_rest.triggered.connect(self.set_rest_reminder)
-        act_about.triggered.connect(self.show_about)
-        act_quit.triggered.connect(self.quit_app)
-
-        menu.addAction(act_draw)
-        menu.addAction(act_reset)
-        menu.addSeparator()
-        menu.addAction(act_top)
-        menu.addAction(act_auto)
-        menu.addAction(act_welcome)
-        menu.addAction(act_rest)
-        menu.addSeparator()
-        menu.addAction(act_about)
-        menu.addAction(act_quit)
+        menu = PetMenu(self)
         menu.exec(global_pos)
 
     def show_about(self) -> None:
@@ -680,17 +797,22 @@ class RemiliaPet(QWidget):
             f"累计陪伴：{total_m} 分钟",
         )
 
+    def copy_diagnostics(self) -> None:
+        QApplication.clipboard().setText(diagnostic_text())
+        self._announce("诊断信息已复制到剪贴板", hold_ms=2200)
+
     def start_drawing(self) -> None:
         if self.busy:
             return
-        self.busy = True
+        self.state = PetState.DRAW_HOLD
         self._note_interaction()
         self.set_gif(DRAW_HOLD, force=True)
         QTimer.singleShot(900, self._drawing_expect)
 
     def _drawing_expect(self) -> None:
-        if not self.busy:
+        if self.state is not PetState.DRAW_HOLD:
             return
+        self.state = PetState.DRAW_EXPECT
         self.set_gif(DRAW_EXPECT, force=True)
         QTimer.singleShot(1100, self._drawing_paint)
 
@@ -704,16 +826,28 @@ class RemiliaPet(QWidget):
         return max(2500, min(frames * delay, 8000))
 
     def _drawing_paint(self) -> None:
-        if not self.busy:
+        if self.state is not PetState.DRAW_EXPECT:
             return
+        self.state = PetState.DRAW_PAINT
         anim = random.choice(DRAW_ANIMS)
-        movie = self._movies[anim]
+        movie = self._movies.get(anim)
+        if movie is None:
+            log.error("Drawing animation is unavailable: %s", anim)
+            self.state = PetState.IDLE
+            self.set_gif(IDLE, force=True)
+            return
         duration = self._estimate_movie_ms(movie)
         self.set_gif(anim, force=True)
         QTimer.singleShot(duration, self._drawing_finish)
 
     def _drawing_finish(self) -> None:
-        pics = sorted(PIC_DIR.glob("*.png")) + sorted(PIC_DIR.glob("*.jpg"))
+        if self.state is not PetState.DRAW_PAINT:
+            return
+        pics = (
+            sorted(PIC_DIR.glob("*.png"))
+            + sorted(PIC_DIR.glob("*.jpg"))
+            + sorted(PIC_DIR.glob("*.jpeg"))
+        )
         if pics:
             path = random.choice(pics)
             pm = QPixmap(str(path))
@@ -722,7 +856,7 @@ class RemiliaPet(QWidget):
                     self._artwork.close()
                 self._artwork = ArtworkPopup(pm, always_on_top=self.always_on_top)
                 self._artwork.show()
-        self.busy = False
+        self.state = PetState.IDLE
         self.set_gif(IDLE, force=True)
         if self.auto_draw:
             self._schedule_auto_draw()

@@ -24,7 +24,10 @@ def settings_dir() -> Path:
     """Writable settings directory (.app bundle is usually read-only)."""
     if getattr(sys, "frozen", False):
         path = Path.home() / "Library" / "Application Support" / "Remilia"
-        path.mkdir(parents=True, exist_ok=True)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            log.warning("Settings directory is not writable: %s", path)
         return path
     return PROJECT_ROOT
 
@@ -42,16 +45,26 @@ def load_json(path: Path, default):
             return json.load(f)
     except FileNotFoundError:
         return default
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeError):
         log.warning("Could not parse %s; using defaults", path, exc_info=True)
         return default
 
 
-def save_json(path: Path, data) -> None:
+def save_json(path: Path, data) -> bool:
     """Atomically replace the file to avoid a half-written JSON on crash."""
     tmp = path.with_name(path.name + ".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tmp.open("w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        log.error("Could not save settings to %s", path, exc_info=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False

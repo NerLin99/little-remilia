@@ -17,9 +17,9 @@
 
 ## 普通用户：直接运行
 
-从 [GitHub Release](https://github.com/NerLin99/little-remilia/releases) 下载 **`Remilia.app`**：
+从 [GitHub Release](https://github.com/NerLin99/little-remilia/releases) 下载 **`Remilia-macOS.zip`**：
 
-1. 下载最新 Release 里的 `Remilia.app`（压缩包解压后即可）
+1. 下载最新 Release 里的 `Remilia-macOS.zip` 并解压
 2. **双击即可运行**，无需安装 Python，也无需执行其它脚本
 
 > 只需这一个 `.app`；仓库源码里不再附带构建产物。
@@ -41,11 +41,17 @@
 - 画画动画结束后弹出随机作品
 - 悬停气泡：陪伴时长（今天 / 一共）+ 随机碎碎念
 - 按时段问候（早 / 中 / 晚）；久坐会换一句台词或表情
+- 根据角色原有语气重写日常问候与搭话，并以“绳匠”称呼玩家
 - 可在菜单中开关：
   - **始终置顶**
+  - **透明区域点击穿透**（只让角色可见像素接收鼠标）
+  - **安静模式**（暂停主动问候、提醒和自动动作）
+  - **启动时问候**
   - **自动画画**（隔一段时间自己掏笔）
   - **离开回来打招呼**（锁屏/唤醒后欢迎回来）
   - **休息提醒**（默认每 45 分钟轻提示一句）
+- 可选择自动画画和休息提醒的时间间隔
+- 启动时会检查动画、画作和偏移配置，错误会写入轮转日志
 
 ---
 
@@ -61,9 +67,14 @@
 | 右键 → 画画 | 绘画动画，然后弹出随机作品 |
 | 右键 → 重置位置和大小 | 回到主屏右下角，缩放 100% |
 | 右键 → 始终置顶 | 置顶，并在所有 Space 显示 |
+| 右键 → 透明区域点击穿透 | 不阻挡角色透明像素下方的窗口 |
+| 右键 → 安静模式 | 暂停主动打扰，手动互动仍然可用 |
 | 右键 → 自动画画 | 开关自动画画 |
+| 右键 → 自动画画间隔 | 选择随机画画的时间范围 |
 | 右键 → 离开回来打招呼 | 开关锁屏/唤醒问候 |
 | 右键 → 休息提醒 | 开关久坐轻提示 |
+| 右键 → 休息提醒间隔 | 选择 25 / 45 / 60 / 90 分钟 |
+| 右键 → 复制诊断信息 | 复制版本、资源状态和日志位置 |
 | 右键 → 关于 | 作者信息与陪伴时长 |
 | 右键 → 退出 | 保存并退出 |
 
@@ -72,11 +83,15 @@
 - 打包版 `.app`：`~/Library/Application Support/Remilia/settings.json`
 - 源码运行：项目目录下的 `settings.json`
 
+日志文件：`~/Library/Application Support/Remilia/remilia.log`（最多保留 4 个约 1 MB 的日志文件）。
+
 ---
 
 ## 开发者：从源码运行
 
 环境：macOS 13+，Python 3.12+（推荐 3.13）。
+
+依赖版本已锁定；`requirements.txt` 是运行依赖，`requirements-dev.txt` 额外包含打包工具。
 
 ```bash
 ./start.command
@@ -103,11 +118,32 @@ python3 -m venv ~/.cache/remilia/venv
 ./build_app.sh
 ```
 
-产物默认在 `dist/Remilia.app`，仅用于本地运行或上传到 Release，**不要提交进 Git 仓库**。
+为了避免 iCloud 写入 Finder 元数据导致签名失效，实际 `.app` 默认构建在 `~/.cache/remilia/build/dist/Remilia.app`。项目的 `dist/Remilia.app` 是方便本地运行的软链接，`dist/Remilia-macOS.zip` 是用于上传 Release 的已签名压缩包。它们都**不要提交进 Git 仓库**。
 
-同目录下的 `dist/Remilia/` 是 PyInstaller 中间目录，**分发时只需 `.app`**。
+分发时使用 `dist/Remilia-macOS.zip`。
 
 构建脚本会把 venv 放在 `~/.cache/remilia/`，默认使用清华 PyPI 镜像。
+
+默认构建使用本地 ad-hoc 签名。拥有 Developer ID 证书时可以正式签名：
+
+```bash
+REMILIA_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build_app.sh
+```
+
+若已通过 `xcrun notarytool store-credentials` 创建钥匙串配置，还可以同时公证：
+
+```bash
+REMILIA_CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+REMILIA_NOTARY_PROFILE="remilia-notary" ./build_app.sh
+```
+
+### 测试与自动构建
+
+```bash
+python3 -m unittest discover -v
+```
+
+GitHub Actions 会在推送和 PR 时运行测试、构建并上传 `.app` 压缩包；推送 `v*` 标签时会自动创建 GitHub Release。
 
 ---
 
@@ -120,15 +156,21 @@ python3 -m venv ~/.cache/remilia/venv
 │   ├── app.py         # 组装 QApplication 与桌宠
 │   ├── pet_widget.py  # 桌宠窗口与交互
 │   ├── behavior.py    # 陪伴计时 / 文案纯逻辑
+│   ├── preferences.py # 设置校验与时间间隔预设
+│   ├── resources.py   # 素材清单与完整性检查
+│   ├── diagnostics.py # 可复制的诊断信息
+│   ├── state.py       # 绘画流程的显式状态机
 │   ├── settings.py    # 配置读写（原子写）
 │   ├── macos.py       # macOS 原生适配
 │   ├── logging.py     # 统一日志
 │   ├── content/       # dialogue.py 文案与纯函数
-│   └── widgets/       # companion_tip / artwork_popup
+│   └── widgets/       # 气泡、画作弹窗与右键菜单
 ├── start.command      # 启动（优先 dist/.app，否则源码）
 ├── build_app.sh       # 打包 Remilia.app
 ├── remilia.spec       # PyInstaller 配置
 ├── requirements.txt
+├── requirements-dev.txt
+├── tests/              # 无 GUI 依赖的单元测试
 ├── offsets.json       # GIF 位置偏移
 ├── assets/            # gif / pics / 图标
 ├── build/             # 打包中间产物（gitignore）
@@ -147,13 +189,13 @@ python3 -m venv ~/.cache/remilia/venv
 
 ### End users
 
-Download **`Remilia.app`** from the latest [GitHub Release](https://github.com/NerLin99/little-remilia/releases), then double-click to run. No Python install required.
+Download **`Remilia-macOS.zip`** from the latest [GitHub Release](https://github.com/NerLin99/little-remilia/releases), extract it, then double-click `Remilia.app`. No Python install required.
 
 If macOS blocks an unsigned app: right-click → **Open**, or allow it under **System Settings → Privacy & Security**. Quit from the pet’s right-click menu (no Dock icon).
 
 ### Features
 
-Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips (today / total + chatter), time-of-day greetings, and optional auto-draw / welcome-back / rest reminders.
+Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips, time-of-day greetings, quiet mode, precise transparent hit areas, configurable auto-draw / rest intervals, welcome-back messages, and rotating diagnostics logs.
 
 ### Develop
 
@@ -171,4 +213,10 @@ Build:
 ./build_app.sh   # → dist/Remilia.app
 ```
 
-Ship only `Remilia.app`. Settings live in `~/Library/Application Support/Remilia/settings.json` for the packaged app.
+Test:
+
+```bash
+python3 -m unittest discover -v
+```
+
+Distribute `dist/Remilia-macOS.zip`. Settings live in `~/Library/Application Support/Remilia/settings.json` for the packaged app.
