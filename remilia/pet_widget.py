@@ -26,14 +26,19 @@ from remilia.macos import (
     remove_lock_observer,
     resign_key_quietly,
 )
+from remilia.agent_state import CODEX_SOURCE, AgentStore
+from remilia.codex_adapter import read_codex_status
+from remilia.cursor_adapter import read_cursor_status
 from remilia.preferences import (
     DEFAULT_REST_INTERVAL_MIN,
     auto_draw_range,
     bounded_bool,
     bounded_float,
     bounded_int,
+    follow_mode_value,
     mapping_value,
 )
+from remilia.presentation import choose_presentation, is_urgent
 from remilia.resources import (
     CLICK_REACTIONS,
     DRAW_ANIMS,
@@ -51,7 +56,7 @@ from remilia.settings import (
     load_json,
     save_json,
 )
-from remilia.state import PetState
+from remilia.state import AgentStatus, FollowMode, PetState
 from remilia.widgets.artwork_popup import ArtworkPopup
 from remilia.widgets.companion_tip import CompanionTip
 from remilia.widgets.pet_menu import PetMenu
@@ -66,6 +71,11 @@ BASE_W, BASE_H = 257, 278
 # Feature defaults / timing
 SITTING_IDLE_MIN = 30
 TIME_FLUSH_MS = 60 * 1000
+CURSOR_POLL_MS = 500
+CODEX_POLL_MS = 1000
+FOCUS_DEBOUNCE_MS = 450
+OVERLAY_CLICK_MS = 2200
+OVERLAY_FIDGET_MS = 2800
 
 class RemiliaPet(QWidget):
     def __init__(self):
@@ -108,6 +118,15 @@ class RemiliaPet(QWidget):
         self._session_started = time.monotonic()
         self._last_interact = time.monotonic()
         self._announce_token = 0
+        self._overlay_generation = 0
+        self._overlay_gif: str | None = None
+        self._persistent_gif = IDLE
+        self._agent_owns_gif = False
+        self._sticky_bubble = False
+        self._applied_focus_key: str | None = None
+        self._agent_store = AgentStore()
+        self._agent_store.follow = follow_mode_value(settings.get("follow_mode"))
+        self._agent_store.pinned_project = str(settings.get("pinned_project") or "")
         self._screen_locked = False
         self._lock_obs = None
         self._sitting_nudged = False
@@ -171,6 +190,23 @@ class RemiliaPet(QWidget):
         self._period_timer.timeout.connect(self._maybe_period_greeting)
         self._period_timer.start()
 
+        self._cursor_error_logged = False
+        self._codex_error_logged = False
+        self._focus_debounce = QTimer(self)
+        self._focus_debounce.setSingleShot(True)
+        self._focus_debounce.setInterval(FOCUS_DEBOUNCE_MS)
+        self._focus_debounce.timeout.connect(self._apply_debounced_focus)
+
+        self._cursor_timer = QTimer(self)
+        self._cursor_timer.setInterval(CURSOR_POLL_MS)
+        self._cursor_timer.timeout.connect(self._poll_cursor)
+        self._cursor_timer.start()
+
+        self._codex_timer = QTimer(self)
+        self._codex_timer.setInterval(CODEX_POLL_MS)
+        self._codex_timer.timeout.connect(self._poll_codex)
+        self._codex_timer.start()
+
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -181,6 +217,8 @@ class RemiliaPet(QWidget):
 
         self._install_lock_observer()
         self._sync_feature_timers()
+        QTimer.singleShot(0, self._poll_cursor)
+        QTimer.singleShot(0, self._poll_codex)
         QTimer.singleShot(900, self._startup_greeting)
 
     def _apply_window_flags(self, re_show: bool = True) -> None:
@@ -200,7 +238,157 @@ class RemiliaPet(QWidget):
 
     @property
     def busy(self) -> bool:
+        """Local drawing flow only. Agent work must not freeze clicks or greetings."""
         return self.state.is_busy
+
+    def _agent_blocks_idle_actions(self) -> bool:
+        focused = self._agent_store.focused()
+        return focused is not None and focused.drives_presentation()
+
+    def set_follow_mode(self, mode: FollowMode | str) -> None:
+        new_mode = follow_mode_value(mode, self._agent_store.follow)
+        if new_mode is self._agent_store.follow:
+            return
+        self._agent_store.follow = new_mode
+        self._applied_focus_key = None
+        self._cancel_overlay()
+        self.refresh_presentation(immediate=True)
+        self.save_settings()
+
+    def set_pinned_project(self, project: str) -> None:
+        pinned = str(project or "")
+        if pinned == self._agent_store.pinned_project:
+            return
+        self._agent_store.pinned_project = pinned
+        self._applied_focus_key = None
+        self._cancel_overlay()
+        self.refresh_presentation(immediate=True)
+        self.save_settings()
+
+    def simulate_agent(self, status: AgentStatus, *, stale: bool = False) -> None:
+        self._agent_store.set_simulate(
+            status,
+            activity=status.name.lower(),
+            now=time.time(),
+            stale=stale,
+        )
+        self._applied_focus_key = None
+        if is_urgent(self._agent_store.focused()):
+            self._cancel_overlay()
+        self.refresh_presentation(immediate=True)
+
+    def clear_agent_simulate(self) -> None:
+        self._agent_store.clear_simulate()
+        self._applied_focus_key = None
+        self.refresh_presentation(immediate=True)
+
+    def acknowledge_agent_ready(self) -> None:
+        if self._agent_store.acknowledge_ready():
+            self._applied_focus_key = None
+            self.refresh_presentation(immediate=True)
+
+    def _poll_cursor(self) -> None:
+        snapshot = read_cursor_status(now=time.time())
+        if snapshot.error:
+            if not self._cursor_error_logged:
+                log.warning("Could not read Cursor status: %s", snapshot.error)
+                self._cursor_error_logged = True
+        else:
+            self._cursor_error_logged = False
+        before = self._agent_store.source_signature("cursor")
+        self._agent_store.replace_source("cursor", snapshot.tasks)
+        if before == self._agent_store.source_signature("cursor"):
+            return
+        self._on_agent_tasks_changed()
+
+    def _poll_codex(self) -> None:
+        snapshot = read_codex_status(now=time.time())
+        if snapshot.error:
+            if not self._codex_error_logged:
+                log.warning("Could not read Codex status: %s", snapshot.error)
+                self._codex_error_logged = True
+        else:
+            self._codex_error_logged = False
+        before = self._agent_store.source_signature(CODEX_SOURCE)
+        self._agent_store.replace_source(CODEX_SOURCE, snapshot.tasks)
+        if before == self._agent_store.source_signature(CODEX_SOURCE):
+            return
+        self._on_agent_tasks_changed()
+
+    def _on_agent_tasks_changed(self) -> None:
+        focused = self._agent_store.focused()
+        key = focused.key if focused else None
+        if is_urgent(focused) or key == self._applied_focus_key:
+            self._focus_debounce.stop()
+            if is_urgent(focused):
+                self._cancel_overlay()
+            self.refresh_presentation(immediate=True)
+            return
+        self._focus_debounce.start()
+
+    def _apply_debounced_focus(self) -> None:
+        self.refresh_presentation(immediate=True)
+
+    def refresh_presentation(self, *, immediate: bool = False) -> None:
+        focused = self._agent_store.focused()
+        if immediate or is_urgent(focused):
+            self._applied_focus_key = focused.key if focused else None
+        decision = choose_presentation(
+            dragging=self.dragging,
+            current_gif=self.current_gif,
+            local_state=self.state,
+            overlay_gif=self._overlay_gif,
+            focused=focused,
+            tasks=self._agent_store.visible_tasks(),
+            agent_owns_gif=self._agent_owns_gif,
+            persistent_gif=self._persistent_gif,
+        )
+        if decision.agent_owns_gif and not self._agent_owns_gif:
+            # Agent just took over the GIF; a double-click expression from
+            # idle/companion mode is no longer the pose to fall back to.
+            self._persistent_gif = IDLE
+        self._agent_owns_gif = decision.agent_owns_gif
+        self._sticky_bubble = decision.sticky_bubble
+        if not self.dragging and decision.gif != self.current_gif:
+            self.set_gif(decision.gif, force=True)
+        self._apply_presentation_bubble(decision.bubble, decision.sticky_bubble)
+
+    def _apply_presentation_bubble(self, bubble: str | None, sticky: bool) -> None:
+        if self.dragging:
+            return
+        if sticky and bubble:
+            self._announce_token += 1
+            tip = self._ensure_companion_tip()
+            if tip.bubble.text() != bubble:
+                tip.set_text(bubble)
+            tip.place_above(self)
+            if not tip.isVisible() or tip.windowOpacity() < 0.5:
+                tip.fade_in()
+            return
+        if self._hovering:
+            self._show_companion_tip()
+            return
+        if not sticky:
+            self._hide_companion_tip()
+
+    def _play_temporary_expression(self, name: str, hold_ms: int) -> None:
+        if self.dragging or self.state.is_busy:
+            return
+        self._overlay_generation += 1
+        generation = self._overlay_generation
+        self._overlay_gif = name
+        self.refresh_presentation(immediate=True)
+        QTimer.singleShot(hold_ms, lambda: self._finish_overlay(generation))
+
+    def _finish_overlay(self, generation: int) -> None:
+        if generation != self._overlay_generation:
+            return
+        self._overlay_gif = None
+        self.refresh_presentation(immediate=True)
+
+    def _cancel_overlay(self) -> None:
+        self._overlay_generation += 1
+        self._overlay_gif = None
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -334,9 +522,10 @@ class RemiliaPet(QWidget):
         hold_ms: int = 3400,
         expression: str | None = None,
     ) -> None:
-        if expression and not self.busy and not self.dragging:
-            self.set_gif(expression, force=True)
-            QTimer.singleShot(hold_ms, lambda: self._return_idle_if_idle(expression))
+        if expression:
+            self._play_temporary_expression(expression, hold_ms)
+        if self._sticky_bubble:
+            return
         tip = self._ensure_companion_tip()
         tip.set_text(text)
         tip.place_above(self)
@@ -346,6 +535,8 @@ class RemiliaPet(QWidget):
 
         def _hide() -> None:
             if token != self._announce_token:
+                return
+            if self._sticky_bubble:
                 return
             if not self._hovering:
                 self._hide_companion_tip()
@@ -357,11 +548,19 @@ class RemiliaPet(QWidget):
         self._greeted_period = period
         if self.quiet_mode or not self.launch_greeting:
             return
+        if self._agent_blocks_idle_actions():
+            return
         line = random.choice(greeting_lines_for_period(period))
         self._announce(line, expression=random.choice(CLICK_REACTIONS))
 
     def _maybe_period_greeting(self) -> None:
-        if self.quiet_mode or self.busy or self.dragging or self._screen_locked:
+        if (
+            self.quiet_mode
+            or self.busy
+            or self.dragging
+            or self._screen_locked
+            or self._agent_blocks_idle_actions()
+        ):
             return
         period = period_of_day()
         if period == self._greeted_period:
@@ -377,6 +576,7 @@ class RemiliaPet(QWidget):
             or self.dragging
             or self._screen_locked
             or self._hovering
+            or self._agent_blocks_idle_actions()
         ):
             return
         idle_min = (time.monotonic() - self._last_interact) / 60.0
@@ -423,6 +623,7 @@ class RemiliaPet(QWidget):
             and not self.busy
             and not self.dragging
             and not self._screen_locked
+            and not self._agent_blocks_idle_actions()
         ):
             self.start_drawing()
         self._schedule_auto_draw()
@@ -434,6 +635,7 @@ class RemiliaPet(QWidget):
             or self.busy
             or self.dragging
             or self._screen_locked
+            or self._agent_blocks_idle_actions()
         ):
             return
         self._announce(
@@ -462,6 +664,8 @@ class RemiliaPet(QWidget):
 
     def _do_welcome_back(self) -> None:
         if not self.welcome_back or self.quiet_mode or self.busy or self.dragging:
+            return
+        if self._agent_blocks_idle_actions():
             return
         now = time.monotonic()
         if now - self._last_welcome_at < 8.0:
@@ -646,6 +850,8 @@ class RemiliaPet(QWidget):
                 "quiet_mode": self.quiet_mode,
                 "launch_greeting": self.launch_greeting,
                 "precise_hit_area": self.precise_hit_area,
+                "follow_mode": self._agent_store.follow.value,
+                "pinned_project": self._agent_store.pinned_project,
                 "total_seconds": round(self.total_seconds, 1),
                 "today_seconds": round(self.today_seconds, 1),
                 "today_date": self.today_date,
@@ -659,20 +865,26 @@ class RemiliaPet(QWidget):
         h = int(BASE_H * self.scale)
         self.anchor = QPoint(screen.right() - w - 40, screen.bottom() - h - 40)
         self.state = PetState.IDLE
+        self._cancel_overlay()
+        self._persistent_gif = IDLE
+        self._agent_owns_gif = False
         self.set_gif(IDLE, force=True)
+        self.refresh_presentation(immediate=True)
         self.save_settings()
 
     def _maybe_idle_fidget(self) -> None:
-        if self.quiet_mode or self.busy or self.dragging or self.current_gif != IDLE:
+        if (
+            self.quiet_mode
+            or self.busy
+            or self.dragging
+            or self.current_gif != IDLE
+            or self._agent_blocks_idle_actions()
+            or self._overlay_gif
+        ):
             return
         if random.random() < 0.35:
             reaction = random.choice(CLICK_REACTIONS)
-            self.set_gif(reaction, force=True)
-            QTimer.singleShot(2800, lambda: self._return_idle_if_idle(reaction))
-
-    def _return_idle_if_idle(self, expected: str) -> None:
-        if not self.busy and self.current_gif == expected:
-            self.set_gif(IDLE, force=True)
+            self._play_temporary_expression(reaction, OVERLAY_FIDGET_MS)
 
     def _ensure_companion_tip(self) -> CompanionTip:
         if self._companion_tip is None:
@@ -683,16 +895,24 @@ class RemiliaPet(QWidget):
         if self.dragging:
             return
         tip = self._ensure_companion_tip()
-        tip.set_text(self.companion_message())
+        tip.set_text(self._bubble_text())
         tip.place_above(self)
         tip.fade_in()
         if not self._tip_refresh.isActive():
             self._tip_refresh.start()
 
     def _hide_companion_tip(self) -> None:
+        if self._sticky_bubble:
+            return
+        self._force_hide_companion_tip()
+
+    def _force_hide_companion_tip(self) -> None:
         self._tip_refresh.stop()
         if self._companion_tip is not None:
             self._companion_tip.fade_out()
+
+    def _hide_companion_tip_for_drag(self) -> None:
+        self._force_hide_companion_tip()
 
     def _refresh_companion_tip(self) -> None:
         if not self._hovering or self.dragging or self._companion_tip is None:
@@ -700,8 +920,21 @@ class RemiliaPet(QWidget):
         if not self._companion_tip.isVisible():
             return
         tip = self._companion_tip
-        tip.set_text(self.companion_message())
+        tip.set_text(self._bubble_text())
         tip.place_above(self)
+
+    def _bubble_text(self) -> str:
+        decision = choose_presentation(
+            dragging=self.dragging,
+            current_gif=self.current_gif,
+            local_state=self.state,
+            overlay_gif=self._overlay_gif,
+            focused=self._agent_store.focused(),
+            tasks=self._agent_store.visible_tasks(),
+            agent_owns_gif=self._agent_owns_gif,
+            persistent_gif=self._persistent_gif,
+        )
+        return decision.bubble or self.companion_message()
 
     def enterEvent(self, event):
         self._hovering = True
@@ -721,13 +954,13 @@ class RemiliaPet(QWidget):
             self._click_armed = True
             self._note_interaction()
             self._sitting_nudged = False
-            self._hide_companion_tip()
+            self._hide_companion_tip_for_drag()
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             event.accept()
         elif event.button() == Qt.MouseButton.RightButton:
             self._note_interaction()
             self._sitting_nudged = False
-            self._hide_companion_tip()
+            self._hide_companion_tip_for_drag()
             self._show_menu(event.globalPosition().toPoint())
             event.accept()
 
@@ -745,10 +978,13 @@ class RemiliaPet(QWidget):
             self.dragging = False
             self._click_armed = False
             self.sync_anchor_from_pos()
+            # Apply whatever arrived while dragging (e.g. a new waiting task)
+            # so the pet doesn't stay stuck on the pre-drag animation.
+            self.refresh_presentation(immediate=True)
             self.save_settings()
             if was_click:
                 self._click_timer.start()
-            if self._hovering:
+            if self._hovering or self._sticky_bubble:
                 self._show_companion_tip()
             # Don't keep app activation after drag/click — other apps stay usable.
             QTimer.singleShot(0, self._resign_key_quietly)
@@ -761,7 +997,12 @@ class RemiliaPet(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and not self.busy:
             self._click_armed = False
             self._click_timer.stop()
+            if self._agent_blocks_idle_actions():
+                self._on_click()
+                event.accept()
+                return
             self._expr_index = (self._expr_index + 1) % len(EXPRESSIONS)
+            self._persistent_gif = EXPRESSIONS[self._expr_index]
             self.set_gif(EXPRESSIONS[self._expr_index], force=True)
             event.accept()
 
@@ -776,9 +1017,10 @@ class RemiliaPet(QWidget):
         event.accept()
 
     def _on_click(self) -> None:
+        if self._agent_store.focused() and self._agent_store.focused().status is AgentStatus.READY:
+            self.acknowledge_agent_ready()
         reaction = random.choice(CLICK_REACTIONS)
-        self.set_gif(reaction, force=True)
-        QTimer.singleShot(2200, lambda: self._return_idle_if_idle(reaction))
+        self._play_temporary_expression(reaction, OVERLAY_CLICK_MS)
 
     def _show_menu(self, global_pos: QPoint) -> None:
         menu = PetMenu(self)
@@ -804,6 +1046,7 @@ class RemiliaPet(QWidget):
     def start_drawing(self) -> None:
         if self.busy:
             return
+        self._cancel_overlay()
         self.state = PetState.DRAW_HOLD
         self._note_interaction()
         self.set_gif(DRAW_HOLD, force=True)
@@ -834,7 +1077,7 @@ class RemiliaPet(QWidget):
         if movie is None:
             log.error("Drawing animation is unavailable: %s", anim)
             self.state = PetState.IDLE
-            self.set_gif(IDLE, force=True)
+            self.refresh_presentation(immediate=True)
             return
         duration = self._estimate_movie_ms(movie)
         self.set_gif(anim, force=True)
@@ -857,12 +1100,13 @@ class RemiliaPet(QWidget):
                 self._artwork = ArtworkPopup(pm, always_on_top=self.always_on_top)
                 self._artwork.show()
         self.state = PetState.IDLE
-        self.set_gif(IDLE, force=True)
+        self.refresh_presentation(immediate=True)
         if self.auto_draw:
             self._schedule_auto_draw()
 
     def quit_app(self) -> None:
-        self._hide_companion_tip()
+        self._sticky_bubble = False
+        self._force_hide_companion_tip()
         if self._companion_tip is not None:
             self._companion_tip.close()
             self._companion_tip = None
@@ -872,6 +1116,8 @@ class RemiliaPet(QWidget):
         QApplication.instance().quit()
 
     def closeEvent(self, event):
+        self._sticky_bubble = False
+        self._force_hide_companion_tip()
         if self._companion_tip is not None:
             self._companion_tip.close()
             self._companion_tip = None

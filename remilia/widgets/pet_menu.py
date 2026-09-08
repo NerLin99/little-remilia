@@ -5,6 +5,7 @@ from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QInputDialog, QMenu
 
 from remilia.preferences import AUTO_DRAW_PRESETS, REST_INTERVAL_PRESETS
+from remilia.state import AgentStatus, FollowMode
 
 SCALE_PRESETS = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 
@@ -131,6 +132,9 @@ class PetMenu(QMenu):
         self.addAction(act_rest)
         self.addMenu(rest_interval_menu)
         self.addSeparator()
+        self.addMenu(self._follow_menu())
+        self.addMenu(self._simulate_menu())
+        self.addSeparator()
         self.addAction(act_about)
         self.addAction(act_diagnostics)
         self.addAction(act_quit)
@@ -143,3 +147,75 @@ class PetMenu(QMenu):
         )
         if ok:
             pet.set_scale(value / 100.0)
+
+    def _follow_menu(self) -> QMenu:
+        pet = self.pet
+        store = pet._agent_store
+        menu = QMenu("跟随 Agent", self)
+        menu.setStyleSheet(MENU_STYLE)
+        group = QActionGroup(menu)
+        group.setExclusive(True)
+        options = (
+            (FollowMode.BOTH, "同时跟随"),
+            (FollowMode.CURSOR, "只跟随 Cursor"),
+            (FollowMode.CODEX, "只跟随 Codex"),
+            (FollowMode.OFF, "关闭跟随"),
+        )
+        for mode, label in options:
+            action = _toggle(label, store.follow is mode, menu)
+            action.triggered.connect(
+                lambda _checked=False, value=mode: pet.set_follow_mode(value)
+            )
+            group.addAction(action)
+            menu.addAction(action)
+
+        pin_menu = QMenu("固定项目", menu)
+        pin_menu.setStyleSheet(MENU_STYLE)
+        pin_group = QActionGroup(pin_menu)
+        pin_group.setExclusive(True)
+        none_action = _toggle("不固定", not store.pinned_project, pin_menu)
+        none_action.triggered.connect(lambda _checked=False: pet.set_pinned_project(""))
+        pin_group.addAction(none_action)
+        pin_menu.addAction(none_action)
+        for project, label in store.project_choices():
+            action = _toggle(label, store.pinned_project == project, pin_menu)
+            action.triggered.connect(
+                lambda _checked=False, value=project: pet.set_pinned_project(value)
+            )
+            pin_group.addAction(action)
+            pin_menu.addAction(action)
+        menu.addSeparator()
+        menu.addMenu(pin_menu)
+        act_ack = QAction("标记本轮已查看", menu)
+        act_ack.triggered.connect(pet.acknowledge_agent_ready)
+        menu.addAction(act_ack)
+        return menu
+
+    def _simulate_menu(self) -> QMenu:
+        pet = self.pet
+        menu = QMenu("模拟 Agent", self)
+        menu.setStyleSheet(MENU_STYLE)
+        options = (
+            (AgentStatus.RUNNING, "运行中"),
+            (AgentStatus.WAITING, "等待确认"),
+            (AgentStatus.READY, "本轮结束"),
+            (AgentStatus.FAILED, "发生错误"),
+            (AgentStatus.INTERRUPTED, "已中断"),
+            (AgentStatus.IDLE, "待命"),
+        )
+        for status, label in options:
+            action = QAction(label, menu)
+            action.triggered.connect(
+                lambda _checked=False, value=status: pet.simulate_agent(value)
+            )
+            menu.addAction(action)
+        stale_action = QAction("状态待同步", menu)
+        stale_action.triggered.connect(
+            lambda _checked=False: pet.simulate_agent(AgentStatus.RUNNING, stale=True)
+        )
+        menu.addAction(stale_action)
+        menu.addSeparator()
+        act_clear = QAction("清除模拟", menu)
+        act_clear.triggered.connect(pet.clear_agent_simulate)
+        menu.addAction(act_clear)
+        return menu

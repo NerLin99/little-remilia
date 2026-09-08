@@ -51,7 +51,18 @@
   - **离开回来打招呼**（锁屏/唤醒后欢迎回来）
   - **休息提醒**（默认每 45 分钟轻提示一句）
 - 可选择自动画画和休息提醒的时间间隔
+- 可跟随 Cursor / Codex 的任务状态：工作中、等待确认、本轮结束、出错
 - 启动时会检查动画、画作和偏移配置，错误会写入轮转日志
+
+### 跟随 Agent
+
+右键菜单 **跟随 Agent** 可选：同时跟随、只跟随 Cursor、只跟随 Codex、关闭跟随。还可以固定到某一个项目。
+
+- **Cursor**：读取 `~/.agent_traffic_light/status.json`（由 [Cursor Agent Status](https://github.com/NerLin99/Cursor-Agent-Status) 一类 hook 写入），并对照当前打开的 Cursor 窗口，已关闭项目的残留记录不会继续显示。
+- **Codex**：读取本地 `~/.codex/sessions/` 会话文件。长时间执行或等待审批会保留最后状态；已结束的历史会话不会一直占着显示。
+- 需要你确认时会换成提醒表情并显示气泡；单击可标记「本轮已查看」。手动画画、点击反应和待机小动作仍可进行，不会被 Agent 工作卡住。
+
+菜单里的 **模拟 Agent** 只用于本地调试，不读取真实 Cursor / Codex。
 
 ---
 
@@ -74,6 +85,10 @@
 | 右键 → 离开回来打招呼 | 开关锁屏/唤醒问候 |
 | 右键 → 休息提醒 | 开关久坐轻提示 |
 | 右键 → 休息提醒间隔 | 选择 25 / 45 / 60 / 90 分钟 |
+| 右键 → 跟随 Agent | 选择同时跟随 / 只跟随 Cursor / 只跟随 Codex / 关闭跟随 |
+| 右键 → 跟随 Agent → 固定项目 | 只显示某一个项目 |
+| 右键 → 跟随 Agent → 标记本轮已查看 | 收起「本轮回复已结束」提醒 |
+| 右键 → 模拟 Agent | 用假数据调试表情与气泡（开发用） |
 | 右键 → 复制诊断信息 | 复制版本、资源状态和日志位置 |
 | 右键 → 关于 | 作者信息与陪伴时长 |
 | 右键 → 退出 | 保存并退出 |
@@ -155,11 +170,15 @@ GitHub Actions 会在推送和 PR 时运行测试、构建并上传 `.app` 压�
 ├── remilia/           # 源码包
 │   ├── app.py         # 组装 QApplication 与桌宠
 │   ├── pet_widget.py  # 桌宠窗口与交互
+│   ├── agent_state.py # 多来源 Agent 任务存储与聚焦
+│   ├── cursor_adapter.py  # 读取 Cursor 本地 status.json
+│   ├── codex_adapter.py   # 读取 Codex 本地会话 JSONL
+│   ├── presentation.py    # 根据本地动作 + Agent 状态选择 GIF / 气泡
 │   ├── behavior.py    # 陪伴计时 / 文案纯逻辑
 │   ├── preferences.py # 设置校验与时间间隔预设
 │   ├── resources.py   # 素材清单与完整性检查
 │   ├── diagnostics.py # 可复制的诊断信息
-│   ├── state.py       # 绘画流程的显式状态机
+│   ├── state.py       # 绘画流程与 Agent 状态枚举
 │   ├── settings.py    # 配置读写（原子写）
 │   ├── macos.py       # macOS 原生适配
 │   ├── logging.py     # 统一日志
@@ -170,7 +189,7 @@ GitHub Actions 会在推送和 PR 时运行测试、构建并上传 `.app` 压�
 ├── remilia.spec       # PyInstaller 配置
 ├── requirements.txt
 ├── requirements-dev.txt
-├── tests/              # 无 GUI 依赖的单元测试
+├── tests/             # 无 GUI 依赖的单元测试
 ├── offsets.json       # GIF 位置偏移
 ├── assets/            # gif / pics / 图标
 ├── build/             # 打包中间产物（gitignore）
@@ -195,7 +214,7 @@ If macOS blocks an unsigned app: right-click → **Open**, or allow it under **S
 
 ### Features
 
-Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips, time-of-day greetings, quiet mode, precise transparent hit areas, configurable auto-draw / rest intervals, welcome-back messages, and rotating diagnostics logs.
+Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips, time-of-day greetings, quiet mode, precise transparent hit areas, configurable auto-draw / rest intervals, welcome-back messages, rotating diagnostics logs, and optional Cursor / Codex task following (working, waiting for confirmation, turn finished, error).
 
 ### Develop
 

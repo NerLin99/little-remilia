@@ -1,0 +1,123 @@
+"""Choose GIF and bubble from local activity + agent status + temporary overlay."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from remilia.agent_state import AgentTask
+from remilia.resources import IDLE
+from remilia.state import AgentStatus, PetState
+
+AGENT_ANIMATIONS = {
+    AgentStatus.IDLE: IDLE,
+    AgentStatus.RUNNING: "draw_continuous.gif",
+    AgentStatus.WAITING: "expect.gif",
+    AgentStatus.READY: "smug.gif",
+    AgentStatus.FAILED: "think.gif",
+    AgentStatus.INTERRUPTED: "pen_idle.gif",
+    AgentStatus.UNKNOWN: IDLE,
+}
+
+STATUS_PHRASES = {
+    AgentStatus.IDLE: "待命",
+    AgentStatus.RUNNING: "仍在工作",
+    AgentStatus.WAITING: "需要确认",
+    AgentStatus.READY: "本轮回复已结束",
+    AgentStatus.FAILED: "发生错误",
+    AgentStatus.INTERRUPTED: "已中断",
+    AgentStatus.UNKNOWN: "状态待同步",
+}
+
+URGENT_STATUSES = frozenset(
+    {AgentStatus.WAITING, AgentStatus.FAILED, AgentStatus.READY}
+)
+STICKY_STATUSES = URGENT_STATUSES | {
+    AgentStatus.INTERRUPTED,
+    AgentStatus.UNKNOWN,
+}
+MAX_BUBBLE_LINES = 4
+
+
+@dataclass(frozen=True)
+class Presentation:
+    gif: str
+    bubble: str | None
+    sticky_bubble: bool
+    agent_owns_gif: bool
+
+
+def is_urgent(task: AgentTask | None) -> bool:
+    if task is None or not task.drives_presentation():
+        return False
+    return task.status in URGENT_STATUSES
+
+
+def agent_gif(task: AgentTask) -> str:
+    if task.stale and task.status is AgentStatus.RUNNING:
+        return AGENT_ANIMATIONS[AgentStatus.RUNNING]
+    return AGENT_ANIMATIONS.get(task.status, IDLE)
+
+
+def task_line(task: AgentTask) -> str:
+    phrase = STATUS_PHRASES.get(task.status, "状态待同步")
+    if task.stale:
+        phrase = STATUS_PHRASES[AgentStatus.UNKNOWN]
+    return f"{task.source_label} · {task.display_name}{phrase}"
+
+
+def compose_bubble(tasks: list[AgentTask]) -> tuple[str | None, bool]:
+    lines: list[str] = []
+    sticky = False
+    ranked = sorted(
+        (task for task in tasks if task.drives_presentation()),
+        key=lambda task: (
+            0 if task.status in URGENT_STATUSES else 1,
+            task.status is not AgentStatus.WAITING,
+            task.status is not AgentStatus.FAILED,
+            -task.updated_at,
+        ),
+    )
+    for task in ranked:
+        if task.status in STICKY_STATUSES or task.stale:
+            sticky = True
+        lines.append(task_line(task))
+        if len(lines) >= MAX_BUBBLE_LINES:
+            break
+    if not lines:
+        return None, False
+    return "\n".join(lines), sticky
+
+
+def choose_presentation(
+    *,
+    dragging: bool,
+    current_gif: str,
+    local_state: PetState,
+    overlay_gif: str | None,
+    focused: AgentTask | None,
+    tasks: list[AgentTask],
+    agent_owns_gif: bool,
+    persistent_gif: str = IDLE,
+) -> Presentation:
+    """Pick what to show. Drawing GIFs stay owned by the local paint flow.
+
+    `current_gif` is whatever is on screen right now (used while dragging or
+    busy); `persistent_gif` is the user's double-click selection (defaults to
+    IDLE) and is only used once temporary overlays and drawing have ended.
+    """
+    bubble, sticky = compose_bubble(tasks)
+    drives = focused is not None and focused.drives_presentation()
+
+    if dragging:
+        return Presentation(current_gif, bubble, sticky, agent_owns_gif)
+
+    if local_state.is_busy:
+        return Presentation(current_gif, bubble, sticky, drives)
+
+    if overlay_gif:
+        return Presentation(overlay_gif, bubble, sticky, drives)
+
+    if drives:
+        return Presentation(agent_gif(focused), bubble, sticky, True)
+
+    gif = IDLE if agent_owns_gif else persistent_gif
+    return Presentation(gif, bubble, sticky, False)

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 
+from remilia.state import FollowMode
+
 DEFAULT_REST_INTERVAL_MIN = 45
 DEFAULT_AUTO_DRAW_MIN = 10
 DEFAULT_AUTO_DRAW_MAX = 18
@@ -48,6 +50,17 @@ def bounded_float(value, default: float, minimum: float, maximum: float) -> floa
     if not math.isfinite(parsed):
         parsed = default
     return max(minimum, min(maximum, parsed))
+
+
+def follow_mode_value(value, default: FollowMode = FollowMode.CURSOR) -> FollowMode:
+    # The menu hands us a FollowMode member directly; str() on a str-enum
+    # member yields "FollowMode.OFF" (not "off"), so handle it first.
+    if isinstance(value, FollowMode):
+        return value
+    try:
+        return FollowMode(str(value))
+    except ValueError:
+        return default
 
 
 def auto_draw_range(settings: dict) -> tuple[int, int]:
