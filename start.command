@@ -2,26 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Recommended: packaged app (avoids iCloud path + Qt plugin issues)
+# Prefer the packaged app. REMILIA_USE_PYTHON=1 runs the active conda env instead.
 if [[ -d "dist/Remilia.app" && "${REMILIA_USE_PYTHON:-}" != "1" ]]; then
   exec open "$PWD/dist/Remilia.app"
 fi
 
-# Keep venv off iCloud — same location as build_app.sh
-VENV="${REMILIA_VENV:-$HOME/.cache/remilia/venv}"
-PIP_INDEX="${REMILIA_PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}"
-
-if [[ ! -x "$VENV/bin/python" ]]; then
-  if command -v python3.13 >/dev/null 2>&1; then
-    PY=python3.13
-  elif [[ -x /opt/anaconda3/bin/python3.12 ]]; then
-    PY=/opt/anaconda3/bin/python3.12
-  else
-    PY=python3
-  fi
-  "$PY" -m venv "$VENV"
-  "$VENV/bin/pip" install -i "$PIP_INDEX" --trusted-host pypi.tuna.tsinghua.edu.cn \
-    -r requirements.txt
+PY="${REMILIA_PYTHON:-python3}"
+if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'; then
+  echo "Python 3.12+ is required. Activate the conda env, or set REMILIA_PYTHON." >&2
+  exit 1
 fi
-
-exec "$VENV/bin/python" main.py
+exec "$PY" main.py

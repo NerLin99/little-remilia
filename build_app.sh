@@ -2,35 +2,30 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Keep venv off iCloud — deleting/syncing .venv there is extremely slow.
-VENV="${REMILIA_VENV:-$HOME/.cache/remilia/venv}"
+# Use the active interpreter (a conda env). Do not create a private venv.
+PY="${REMILIA_PYTHON:-python3}"
 PIP_INDEX="${REMILIA_PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}"
-LOCAL_BUILD_ROOT="${REMILIA_BUILD_ROOT:-$HOME/.cache/remilia/build}"
-WORK_DIR="$LOCAL_BUILD_ROOT/work"
-OUTPUT_DIR="$LOCAL_BUILD_ROOT/dist"
+WORK_DIR="${REMILIA_BUILD_ROOT:-$PWD/build}"
+OUTPUT_DIR="${REMILIA_DIST_ROOT:-$PWD/dist}"
 SIGNED_APP="$OUTPUT_DIR/Remilia.app"
 
-if [[ ! -x "$VENV/bin/python" ]]; then
-  if command -v python3.13 >/dev/null 2>&1; then
-    PY=python3.13
-  elif [[ -x /opt/anaconda3/bin/python3.12 ]]; then
-    PY=/opt/anaconda3/bin/python3.12
-  else
-    PY=python3
-  fi
-  "$PY" -m venv "$VENV"
+if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'; then
+  echo "Python 3.12+ is required. Activate the conda env, or set REMILIA_PYTHON." >&2
+  exit 1
 fi
-"$VENV/bin/pip" install -i "$PIP_INDEX" --trusted-host pypi.tuna.tsinghua.edu.cn \
-  -r requirements-dev.txt
+pip_args=(-m pip install -i "$PIP_INDEX" -r requirements-dev.txt)
+case "$PIP_INDEX" in
+  *pypi.tuna.tsinghua.edu.cn*)
+    pip_args+=(--trusted-host pypi.tuna.tsinghua.edu.cn)
+    ;;
+esac
+"$PY" "${pip_args[@]}"
 
-# Build and sign outside iCloud. Finder metadata on an iCloud path can invalidate
-# an otherwise correct macOS code signature while codesign is still running.
-mkdir -p "$WORK_DIR" "$OUTPUT_DIR" dist
-PYINSTALLER_CONFIG_DIR="$LOCAL_BUILD_ROOT/pyinstaller-cache" \
-  "$VENV/bin/pyinstaller" --noconfirm --clean \
+mkdir -p "$WORK_DIR" "$OUTPUT_DIR"
+PYINSTALLER_CONFIG_DIR="$WORK_DIR/pyinstaller-cache" \
+  "$PY" -m PyInstaller --noconfirm --clean \
   --workpath "$WORK_DIR" --distpath "$OUTPUT_DIR" remilia.spec
 
-# iCloud / Finder xattrs can break codesign
 xattr -cr "$SIGNED_APP"
 SIGN_IDENTITY="${REMILIA_CODESIGN_IDENTITY:--}"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
@@ -54,15 +49,11 @@ else
 fi
 codesign --verify --deep --strict "$SIGNED_APP"
 
-# Keep the signed app outside iCloud and expose a convenient local symlink.
 # The zip is the portable artifact to upload to GitHub Release.
-rm -rf "dist/Remilia.app"
-rm -f "dist/Remilia-macOS.zip"
-ln -s "$SIGNED_APP" "dist/Remilia.app"
-ditto -c -k --sequesterRsrc --keepParent "$SIGNED_APP" "dist/Remilia-macOS.zip"
+rm -f "$OUTPUT_DIR/Remilia-macOS.zip"
+ditto -c -k --sequesterRsrc --keepParent "$SIGNED_APP" "$OUTPUT_DIR/Remilia-macOS.zip"
 
 echo ""
 echo "Built: $SIGNED_APP"
-echo "Local shortcut: $(pwd)/dist/Remilia.app"
-echo "Release archive: $(pwd)/dist/Remilia-macOS.zip"
+echo "Release archive: $OUTPUT_DIR/Remilia-macOS.zip"
 echo "Settings: ~/Library/Application Support/Remilia/settings.json"

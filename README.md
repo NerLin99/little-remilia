@@ -118,13 +118,10 @@
 REMILIA_USE_PYTHON=1 ./start.command
 ```
 
-或手动：
+或在已经装好依赖的 conda 环境里：
 
 ```bash
-# 虚拟环境默认放在 ~/.cache/remilia/venv（避免 iCloud 路径问题）
-python3 -m venv ~/.cache/remilia/venv
-~/.cache/remilia/venv/bin/pip install -r requirements.txt
-~/.cache/remilia/venv/bin/python main.py
+python main.py
 ```
 
 ### 打包 `.app`
@@ -133,11 +130,11 @@ python3 -m venv ~/.cache/remilia/venv
 ./build_app.sh
 ```
 
-为了避免 iCloud 写入 Finder 元数据导致签名失效，实际 `.app` 默认构建在 `~/.cache/remilia/build/dist/Remilia.app`。项目的 `dist/Remilia.app` 是方便本地运行的软链接，`dist/Remilia-macOS.zip` 是用于上传 Release 的已签名压缩包。它们都**不要提交进 Git 仓库**。
+`./build_app.sh` 会把 `Remilia.app` 和用于上传 Release 的 `Remilia-macOS.zip` 写到项目的 `dist/`。它们都**不要提交进 Git 仓库**。
 
 分发时使用 `dist/Remilia-macOS.zip`。
 
-构建脚本会把 venv 放在 `~/.cache/remilia/`，默认使用清华 PyPI 镜像。
+打包使用当前激活的 Python，并默认从清华 PyPI 镜像安装 `requirements-dev.txt`。
 
 默认构建使用本地 ad-hoc 签名。拥有 Developer ID 证书时可以正式签名：
 

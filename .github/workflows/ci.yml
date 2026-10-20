@@ -20,15 +20,11 @@ jobs:
       - name: Test
         run: python -m unittest discover -v
       - name: Build app
-        run: |
-          python -m PyInstaller --noconfirm --clean remilia.spec
-          xattr -cr dist/Remilia.app
-          codesign --force --deep -s - dist/Remilia.app
-          codesign --verify --deep --strict dist/Remilia.app
-      - name: Archive app
-        run: ditto -c -k --sequesterRsrc --keepParent dist/Remilia.app Remilia-macOS.zip
+        env:
+          REMILIA_PIP_INDEX: https://pypi.org/simple
+        run: ./build_app.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Remilia-macOS
-          path: Remilia-macOS.zip
+          path: dist/Remilia-macOS.zip
           if-no-files-found: error

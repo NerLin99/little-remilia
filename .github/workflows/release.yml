@@ -21,13 +21,10 @@ jobs:
       - name: Test
         run: python -m unittest discover -v
       - name: Build
-        run: |
-          python -m PyInstaller --noconfirm --clean remilia.spec
-          xattr -cr dist/Remilia.app
-          codesign --force --deep -s - dist/Remilia.app
-          codesign --verify --deep --strict dist/Remilia.app
-          ditto -c -k --sequesterRsrc --keepParent dist/Remilia.app Remilia-macOS.zip
+        env:
+          REMILIA_PIP_INDEX: https://pypi.org/simple
+        run: ./build_app.sh
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" Remilia-macOS.zip --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/Remilia-macOS.zip --generate-notes

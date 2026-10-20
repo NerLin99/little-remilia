@@ -693,6 +693,7 @@ class RemiliaPet(QWidget):
                 frame = movie.currentPixmap()
             if not frame.isNull():
                 self._native_sizes[path.name] = frame.size()
+            movie.frameChanged.connect(self._present_frame)
             self._movies[path.name] = movie
 
     def _scaled_size(self, name: str) -> QSize:
@@ -701,6 +702,43 @@ class RemiliaPet(QWidget):
         if base is None or base.isEmpty():
             return QSize(int(BASE_W * self.scale), int(BASE_H * self.scale))
         return QSize(round(base.width() * self.scale), round(base.height() * self.scale))
+
+    def _present_frame(self, _index: int = -1) -> None:
+        """Draw the whole GIF frame scaled into the window.
+
+        QMovie.setScaledSize does not resample these canvases. The label then
+        clips the original frame, so a smaller size looks like a cropped
+        screenshot. Scale the decoded frame ourselves instead.
+        """
+        sender = self.sender()
+        name = self.current_gif
+        movie = self._movies.get(name)
+        if movie is None:
+            return
+        if isinstance(sender, QMovie) and sender is not movie:
+            return
+        frame = movie.currentPixmap()
+        if frame.isNull():
+            return
+        target = self._scaled_size(name)
+        dpr = self.devicePixelRatioF()
+        if dpr <= 0:
+            dpr = 1.0
+        pixels = QSize(
+            max(1, round(target.width() * dpr)),
+            max(1, round(target.height() * dpr)),
+        )
+        image = frame.toImage()
+        image.setDevicePixelRatio(1)
+        if image.size() != pixels:
+            image = image.scaled(
+                pixels,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        pixmap = QPixmap.fromImage(image)
+        pixmap.setDevicePixelRatio(dpr)
+        self.label.setPixmap(pixmap)
 
     def _native_region(self, name: str) -> QRegion | None:
         """Union of every frame's opaque outline for one GIF, built once."""
@@ -803,9 +841,11 @@ class RemiliaPet(QWidget):
             log.error("Animation is unavailable: %s", name)
             return
 
-        old = self.label.movie()
-        if old is not None and old is not movie:
-            old.stop()
+        previous = self.current_gif
+        if previous != name:
+            prev = self._movies.get(previous)
+            if prev is not None and prev is not movie:
+                prev.stop()
 
         self.current_gif = name
         if self._native_sizes.get(name) is None:
@@ -815,15 +855,18 @@ class RemiliaPet(QWidget):
                 frame = movie.currentPixmap()
             if not frame.isNull():
                 self._native_sizes[name] = frame.size()
+        # Keep the decoder at native size. setScaledSize crops these GIFs.
+        movie.setScaledSize(QSize())
         target = self._scaled_size(name)
-        movie.setScaledSize(target)
-
-        self.label.setMovie(movie)
-        self.label.resize(target)
-        self.resize(target)
+        self.label.setMovie(None)
+        self.label.setScaledContents(False)
+        self.label.setGeometry(0, 0, target.width(), target.height())
+        self.setFixedSize(target)
         off = self.offset_for(name)
         self.move(self.anchor + off)
-        movie.start()
+        if movie.state() != QMovie.MovieState.Running:
+            movie.start()
+        self._present_frame()
         self._apply_input_mask()
 
     def sync_anchor_from_pos(self) -> None:
