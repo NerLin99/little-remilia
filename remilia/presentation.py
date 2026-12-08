@@ -19,7 +19,7 @@ AGENT_ANIMATIONS = {
 
 STATUS_PHRASES = {
     AgentStatus.IDLE: "待命",
-    AgentStatus.RUNNING: "仍在工作",
+    AgentStatus.RUNNING: "",
     AgentStatus.WAITING: "需要确认",
     AgentStatus.READY: "本轮回复已结束",
     AgentStatus.FAILED: "发生错误",
@@ -57,11 +57,64 @@ def agent_gif(task: AgentTask) -> str:
     return AGENT_ANIMATIONS.get(task.status, IDLE)
 
 
+_REASONING_LABELS = {
+    "none": "关闭",
+    "minimal": "最低",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "极高",
+    "extra-high": "极高",
+    "extra_high": "极高",
+    "max": "极高",
+}
+
+
+def reasoning_label(value: str) -> str:
+    key = value.strip().lower().replace(" ", "")
+    if not key:
+        return ""
+    return _REASONING_LABELS.get(key, value.strip())
+
+
+def model_detail(task: AgentTask) -> str:
+    """Model, reasoning strength, and whether fast/lightning is on."""
+    parts: list[str] = []
+    if task.model:
+        parts.append(task.model)
+    label = reasoning_label(task.reasoning)
+    if label:
+        parts.append(label)
+    if task.fast is True:
+        parts.append("⚡️")
+    return " ".join(parts)
+
+
+def hover_model_line(tasks: list[AgentTask]) -> str:
+    """Newest model line, for hover when no agent status bubble is up."""
+    best: AgentTask | None = None
+    best_key: tuple | None = None
+    for task in tasks:
+        if not model_detail(task):
+            continue
+        key = (task.model_at, task.updated_at, task.key)
+        if best is None or best_key is None or key > best_key:
+            best = task
+            best_key = key
+    if best is None:
+        return ""
+    return model_detail(best)
+
+
 def task_line(task: AgentTask) -> str:
     phrase = STATUS_PHRASES.get(task.status, "状态待同步")
     if task.stale:
         phrase = STATUS_PHRASES[AgentStatus.UNKNOWN]
-    return f"{task.source_label} · {task.display_name}{phrase}"
+    line = f"{task.source_label} · {task.display_name}{phrase}"
+    detail = model_detail(task)
+    if detail:
+        return f"{line} · {detail}"
+    return line
 
 
 def compose_bubble(tasks: list[AgentTask]) -> tuple[str | None, bool]:

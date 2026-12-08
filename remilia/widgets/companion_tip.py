@@ -35,7 +35,7 @@ class CompanionTip(QWidget):
         self.bubble = QLabel(self)
         self.bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.bubble.setWordWrap(True)
-        self.bubble.setMaximumWidth(280)
+        self.bubble.setMaximumWidth(520)
         self.bubble.setStyleSheet(
             "QLabel {"
             "  background: rgba(42, 34, 48, 235);"

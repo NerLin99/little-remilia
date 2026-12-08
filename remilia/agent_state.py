@@ -13,6 +13,7 @@ from remilia.state import AgentStatus, FollowMode
 SIMULATE_SOURCE = "simulate"
 CURSOR_SOURCE = "cursor"
 CODEX_SOURCE = "codex"
+DSH_SOURCE = "dsh"
 
 # Attention first, then unfinished work. IDLE never wins focus.
 FOCUS_PRIORITY = {
@@ -28,6 +29,7 @@ FOCUS_PRIORITY = {
 SOURCE_LABELS = {
     CURSOR_SOURCE: "Cursor",
     CODEX_SOURCE: "Codex",
+    DSH_SOURCE: "DSH",
     SIMULATE_SOURCE: "模拟",
 }
 
@@ -57,6 +59,11 @@ class AgentTask:
     updated_at: float = 0.0
     stale: bool = False
     acknowledged: bool = False
+    # Current model picker for this task, when the source exposes it.
+    model: str = ""
+    reasoning: str = ""
+    fast: bool | None = None
+    model_at: float = 0.0
 
     @property
     def key(self) -> str:
@@ -219,6 +226,10 @@ class AgentStore:
                     task.activity,
                     task.reason,
                     round(task.updated_at, 3),
+                    task.model,
+                    task.reasoning,
+                    task.fast,
+                    round(task.model_at, 3),
                 )
             )
         return tuple(sorted(rows))
@@ -231,6 +242,8 @@ class AgentStore:
         if self.follow is FollowMode.CURSOR and task.source != CURSOR_SOURCE:
             return False
         if self.follow is FollowMode.CODEX and task.source != CODEX_SOURCE:
+            return False
+        if self.follow is FollowMode.DSH and task.source != DSH_SOURCE:
             return False
         if self.pinned_project and task.project != self.pinned_project:
             return False

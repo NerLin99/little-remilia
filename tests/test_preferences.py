@@ -15,6 +15,7 @@ class FollowModeValueTest(unittest.TestCase):
     def test_accepts_config_string(self) -> None:
         self.assertIs(follow_mode_value("off"), FollowMode.OFF)
         self.assertIs(follow_mode_value("codex"), FollowMode.CODEX)
+        self.assertIs(follow_mode_value("dsh"), FollowMode.DSH)
 
     def test_unknown_falls_back_to_default(self) -> None:
         self.assertIs(follow_mode_value("nope"), FollowMode.CURSOR)

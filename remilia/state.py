@@ -31,4 +31,5 @@ class FollowMode(str, Enum):
     BOTH = "both"
     CURSOR = "cursor"
     CODEX = "codex"
+    DSH = "dsh"
     OFF = "off"

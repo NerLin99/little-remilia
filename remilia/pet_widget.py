@@ -26,9 +26,10 @@ from remilia.macos import (
     remove_lock_observer,
     resign_key_quietly,
 )
-from remilia.agent_state import CODEX_SOURCE, AgentStore
+from remilia.agent_state import CODEX_SOURCE, DSH_SOURCE, AgentStore
 from remilia.codex_adapter import read_codex_status
 from remilia.cursor_adapter import read_cursor_status
+from remilia.dsh_adapter import read_dsh_status
 from remilia.preferences import (
     DEFAULT_REST_INTERVAL_MIN,
     auto_draw_range,
@@ -38,7 +39,7 @@ from remilia.preferences import (
     follow_mode_value,
     mapping_value,
 )
-from remilia.presentation import choose_presentation, is_urgent
+from remilia.presentation import choose_presentation, hover_model_line, is_urgent
 from remilia.resources import (
     CLICK_REACTIONS,
     DRAW_ANIMS,
@@ -73,6 +74,7 @@ SITTING_IDLE_MIN = 30
 TIME_FLUSH_MS = 60 * 1000
 CURSOR_POLL_MS = 500
 CODEX_POLL_MS = 1000
+DSH_POLL_MS = 1000
 FOCUS_DEBOUNCE_MS = 450
 OVERLAY_CLICK_MS = 2200
 OVERLAY_FIDGET_MS = 2800
@@ -192,6 +194,7 @@ class RemiliaPet(QWidget):
 
         self._cursor_error_logged = False
         self._codex_error_logged = False
+        self._dsh_error_logged = False
         self._focus_debounce = QTimer(self)
         self._focus_debounce.setSingleShot(True)
         self._focus_debounce.setInterval(FOCUS_DEBOUNCE_MS)
@@ -207,6 +210,11 @@ class RemiliaPet(QWidget):
         self._codex_timer.timeout.connect(self._poll_codex)
         self._codex_timer.start()
 
+        self._dsh_timer = QTimer(self)
+        self._dsh_timer.setInterval(DSH_POLL_MS)
+        self._dsh_timer.timeout.connect(self._poll_dsh)
+        self._dsh_timer.start()
+
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_app_state_changed)
@@ -219,6 +227,7 @@ class RemiliaPet(QWidget):
         self._sync_feature_timers()
         QTimer.singleShot(0, self._poll_cursor)
         QTimer.singleShot(0, self._poll_codex)
+        QTimer.singleShot(0, self._poll_dsh)
         QTimer.singleShot(900, self._startup_greeting)
 
     def _apply_window_flags(self, re_show: bool = True) -> None:
@@ -312,6 +321,20 @@ class RemiliaPet(QWidget):
         before = self._agent_store.source_signature(CODEX_SOURCE)
         self._agent_store.replace_source(CODEX_SOURCE, snapshot.tasks)
         if before == self._agent_store.source_signature(CODEX_SOURCE):
+            return
+        self._on_agent_tasks_changed()
+
+    def _poll_dsh(self) -> None:
+        snapshot = read_dsh_status(now=time.time())
+        if snapshot.error:
+            if not self._dsh_error_logged:
+                log.warning("Could not read DSH status: %s", snapshot.error)
+                self._dsh_error_logged = True
+        else:
+            self._dsh_error_logged = False
+        before = self._agent_store.source_signature(DSH_SOURCE)
+        self._agent_store.replace_source(DSH_SOURCE, snapshot.tasks)
+        if before == self._agent_store.source_signature(DSH_SOURCE):
             return
         self._on_agent_tasks_changed()
 
@@ -967,17 +990,24 @@ class RemiliaPet(QWidget):
         tip.place_above(self)
 
     def _bubble_text(self) -> str:
+        tasks = self._agent_store.visible_tasks()
         decision = choose_presentation(
             dragging=self.dragging,
             current_gif=self.current_gif,
             local_state=self.state,
             overlay_gif=self._overlay_gif,
             focused=self._agent_store.focused(),
-            tasks=self._agent_store.visible_tasks(),
+            tasks=tasks,
             agent_owns_gif=self._agent_owns_gif,
             persistent_gif=self._persistent_gif,
         )
-        return decision.bubble or self.companion_message()
+        if decision.bubble:
+            return decision.bubble
+        companion = self.companion_message()
+        extra = hover_model_line(tasks)
+        if extra:
+            return f"{companion} · {extra}" if companion else extra
+        return companion
 
     def enterEvent(self, event):
         self._hovering = True

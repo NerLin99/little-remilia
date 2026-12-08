@@ -159,6 +159,7 @@ class PetMenu(QMenu):
             (FollowMode.BOTH, "同时跟随"),
             (FollowMode.CURSOR, "只跟随 Cursor"),
             (FollowMode.CODEX, "只跟随 Codex"),
+            (FollowMode.DSH, "只跟随 DSH"),
             (FollowMode.OFF, "关闭跟随"),
         )
         for mode, label in options:

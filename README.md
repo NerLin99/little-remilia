@@ -51,18 +51,20 @@
   - **离开回来打招呼**（锁屏/唤醒后欢迎回来）
   - **休息提醒**（默认每 45 分钟轻提示一句）
 - 可选择自动画画和休息提醒的时间间隔
-- 可跟随 Cursor / Codex 的任务状态：工作中、等待确认、本轮结束、出错
+- 可跟随 Cursor / Codex / DSH 的任务状态：工作中、等待确认、本轮结束、出错
 - 启动时会检查动画、画作和偏移配置，错误会写入轮转日志
 
 ### 跟随 Agent
 
-右键菜单 **跟随 Agent** 可选：同时跟随、只跟随 Cursor、只跟随 Codex、关闭跟随。还可以固定到某一个项目。
+右键菜单 **跟随 Agent** 可选：同时跟随、只跟随 Cursor、只跟随 Codex、只跟随 DSH、关闭跟随。还可以固定到某一个项目。
 
 - **Cursor**：读取 `~/.agent_traffic_light/status.json`（由 [Cursor Agent Status](https://github.com/NerLin99/Cursor-Agent-Status) 一类 hook 写入），并对照当前打开的 Cursor 窗口，已关闭项目的残留记录不会继续显示。
 - **Codex**：读取本地 `~/.codex/sessions/` 会话文件。长时间执行或等待审批会保留最后状态；已结束的历史会话不会一直占着显示。
+- **DSH**：读取 `~/.dsh/storages/session_projcache/sessions/` 的会话投影。进行中的回合、待回答问题、待确认变更会显示；空白会话和已归档会话会忽略，过久的已结束回合会自动收起。
+- 三个来源的气泡都尽量放在一行：来源、项目、模型、推理强度。只有打开闪电（fast）时才在末尾加 ⚡️。Cursor 读当前对话的模型配置；Codex 读会话设置，缺了再看当前选择；DSH 读会话的模型选择，模型名里带 flash 视为闪电。
 - 需要你确认时会换成提醒表情并显示气泡；单击可标记「本轮已查看」。手动画画、点击反应和待机小动作仍可进行，不会被 Agent 工作卡住。
 
-菜单里的 **模拟 Agent** 只用于本地调试，不读取真实 Cursor / Codex。
+菜单里的 **模拟 Agent** 只用于本地调试，不读取真实 Cursor / Codex / DSH。
 
 ---
 
@@ -170,6 +172,7 @@ GitHub Actions 会在推送和 PR 时运行测试、构建并上传 `.app` 压�
 │   ├── agent_state.py # 多来源 Agent 任务存储与聚焦
 │   ├── cursor_adapter.py  # 读取 Cursor 本地 status.json
 │   ├── codex_adapter.py   # 读取 Codex 本地会话 JSONL
+│   ├── dsh_adapter.py     # 读取 DSH session_projcache
 │   ├── presentation.py    # 根据本地动作 + Agent 状态选择 GIF / 气泡
 │   ├── behavior.py    # 陪伴计时 / 文案纯逻辑
 │   ├── preferences.py # 设置校验与时间间隔预设
@@ -211,7 +214,7 @@ If macOS blocks an unsigned app: right-click → **Open**, or allow it under **S
 
 ### Features
 
-Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips, time-of-day greetings, quiet mode, precise transparent hit areas, configurable auto-draw / rest intervals, welcome-back messages, rotating diagnostics logs, and optional Cursor / Codex task following (working, waiting for confirmation, turn finished, error).
+Drag, click reactions, double-click expressions, scroll to scale, drawing + random artwork popup, hover companionship tips, time-of-day greetings, quiet mode, precise transparent hit areas, configurable auto-draw / rest intervals, welcome-back messages, rotating diagnostics logs, and optional Cursor / Codex / DSH task following (working, waiting for confirmation, turn finished, error). Bubbles also show the current model and reasoning effort, and append ⚡️ only when fast mode is on.
 
 ### Develop
 

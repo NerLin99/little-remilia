@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from remilia.cursor_adapter import STALE_AFTER_SEC, read_cursor_status
+from remilia.cursor_adapter import (
+    STALE_AFTER_SEC,
+    ModelInfo,
+    lookup_models,
+    model_info_from_config,
+    read_cursor_status,
+)
 from remilia.state import AgentStatus
 
 
@@ -48,6 +55,7 @@ class CursorAdapterTest(unittest.TestCase):
             path,
             now=100.0 + STALE_AFTER_SEC - 1,
             open_projects={"/tmp/app", "/tmp/web", "/tmp/done", "/tmp/oops"},
+            models={},
         )
         by_project = {task.project: task for task in snapshot.tasks}
         self.assertEqual(by_project["/tmp/app"].status, AgentStatus.RUNNING)
@@ -70,7 +78,7 @@ class CursorAdapterTest(unittest.TestCase):
             }
         )
         snapshot = read_cursor_status(
-            path, now=10.0 + STALE_AFTER_SEC + 5, open_projects={"/tmp/app"}
+            path, now=10.0 + STALE_AFTER_SEC + 5, open_projects={"/tmp/app"}, models={}
         )
         task = snapshot.tasks[0]
         self.assertEqual(task.status, AgentStatus.RUNNING)
@@ -97,6 +105,7 @@ class CursorAdapterTest(unittest.TestCase):
             path,
             now=10.0 + STALE_AFTER_SEC + 5,
             open_projects={"/tmp/wait", "/tmp/oops"},
+            models={},
         )
         by_project = {task.project: task for task in snapshot.tasks}
         self.assertFalse(by_project["/tmp/wait"].stale)
@@ -120,7 +129,7 @@ class CursorAdapterTest(unittest.TestCase):
             }
         )
         snapshot = read_cursor_status(
-            path, now=10.0, open_projects={"/tmp/open"}
+            path, now=10.0, open_projects={"/tmp/open"}, models={}
         )
         self.assertEqual([task.project for task in snapshot.tasks], ["/tmp/open"])
 
@@ -136,8 +145,120 @@ class CursorAdapterTest(unittest.TestCase):
                 }
             }
         )
-        snapshot = read_cursor_status(path, now=10.0, open_projects=set())
+        snapshot = read_cursor_status(path, now=10.0, open_projects=set(), models={})
         self.assertEqual(snapshot.tasks, [])
+
+    def test_reads_model_effort_and_fast_from_composer(self) -> None:
+        profile = model_info_from_config(
+            {
+                "modelName": "grok-4.7",
+                "selectedModels": [
+                    {
+                        "modelId": "grok-4.7",
+                        "parameters": [
+                            {"id": "context", "value": "256k"},
+                            {"id": "reasoning_effort", "value": "high"},
+                            {"id": "fast", "value": "true"},
+                        ],
+                    }
+                ],
+            },
+            updated_at=12.0,
+        )
+        self.assertEqual(profile.model, "grok-4.7")
+        self.assertEqual(profile.reasoning, "high")
+        self.assertTrue(profile.fast)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspaceStorage" / "ws1"
+            workspace.mkdir(parents=True)
+            (workspace / "workspace.json").write_text(
+                json.dumps({"folder": "file:///tmp/app"}),
+                encoding="utf-8",
+            )
+            db_path = root / "state.vscdb"
+            connection = sqlite3.connect(db_path)
+            connection.execute(
+                """
+                CREATE TABLE composerHeaders (
+                    composerId TEXT PRIMARY KEY,
+                    workspaceId TEXT,
+                    lastUpdatedAt INTEGER,
+                    isArchived INTEGER,
+                    isSubagent INTEGER
+                )
+                """
+            )
+            connection.execute(
+                "CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO composerHeaders VALUES (?, ?, ?, 0, 0)",
+                ("old", "ws1", 1_000_000_000_000),
+            )
+            connection.execute(
+                "INSERT INTO composerHeaders VALUES (?, ?, ?, 0, 0)",
+                ("new", "ws1", 5_000_000_000_000),
+            )
+            connection.execute(
+                "INSERT INTO composerHeaders VALUES (?, ?, ?, 0, 1)",
+                ("sub", "ws1", 9_000_000_000_000),
+            )
+            connection.execute(
+                "INSERT INTO cursorDiskKV VALUES (?, ?)",
+                (
+                    "composerData:new",
+                    json.dumps(
+                        {
+                            "modelConfig": {
+                                "modelName": "grok-4.7",
+                                "selectedModels": [
+                                    {
+                                        "modelId": "grok-4.7",
+                                        "parameters": [
+                                            {"id": "reasoning_effort", "value": "high"},
+                                            {"id": "fast", "value": "false"},
+                                        ],
+                                    }
+                                ],
+                            }
+                        }
+                    ),
+                ),
+            )
+            connection.commit()
+            connection.close()
+
+            found = lookup_models(
+                ["/tmp/app"], db_path=db_path, workspace_root=root / "workspaceStorage"
+            )
+            self.assertEqual(found["/tmp/app"].model, "grok-4.7")
+            self.assertEqual(found["/tmp/app"].reasoning, "high")
+            self.assertFalse(found["/tmp/app"].fast)
+            self.assertEqual(found["/tmp/app"].updated_at, 5_000_000_000.0)
+
+        path = self._write(
+            {
+                "projects": {
+                    "/tmp/app": {
+                        "state": "working",
+                        "activity": "写代码",
+                        "last_event_at": 20.0,
+                    }
+                }
+            }
+        )
+        snapshot = read_cursor_status(
+            path,
+            now=20.0,
+            open_projects={"/tmp/app"},
+            models={"/tmp/app": ModelInfo("grok-4.7", "high", False, 5.0)},
+        )
+        task = snapshot.tasks[0]
+        self.assertEqual(task.model, "grok-4.7")
+        self.assertEqual(task.reasoning, "high")
+        self.assertFalse(task.fast)
 
     def test_missing_file_is_empty_not_unknown_task(self) -> None:
         snapshot = read_cursor_status(Path("/tmp/does-not-exist-remilia.json"), now=1.0)

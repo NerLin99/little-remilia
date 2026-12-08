@@ -24,6 +24,12 @@ from remilia.agent_state import CODEX_SOURCE, AgentTask
 from remilia.state import AgentStatus
 
 CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
+CODEX_CONFIG = Path.home() / ".codex" / "config.toml"
+CODEX_STATE = Path.home() / ".codex" / ".codex-global-state.json"
+
+_FAST_TIERS = frozenset({"fast", "priority", "lightning", "flash"})
+# (config mtime, state mtime) -> parsed defaults
+_defaults_cache: tuple[tuple[float, float], "CodexModelDefaults"] | None = None
 
 # Tool-call states that mean Codex is blocked waiting on the user (approval).
 # Anything else — in_progress, awaiting_output, completed, … — is just "the
@@ -51,6 +57,139 @@ class CodexSnapshot:
     error: str = ""
 
 
+@dataclass(frozen=True)
+class CodexModelDefaults:
+    """Account-level picker used when a session does not record its own."""
+
+    model: str = ""
+    reasoning: str = ""
+    fast: bool | None = None
+
+
+def _toml_string(raw: str) -> str:
+    text = raw.strip().strip(",")
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        return text[1:-1]
+    return text
+
+
+def _tier_is_fast(value: object) -> bool | None:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if not lowered or lowered in {"null", "none", "off", "false", "standard", "default"}:
+            return False
+        if lowered in _FAST_TIERS or "fast" in lowered or "priority" in lowered:
+            return True
+        return False
+    return None
+
+
+def _config_model(path: Path) -> tuple[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return "", ""
+    model = ""
+    reasoning = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("["):
+            break
+        if stripped.startswith("model_reasoning_effort"):
+            reasoning = _toml_string(stripped.split("=", 1)[1])
+        elif stripped.startswith("model"):
+            model = _toml_string(stripped.split("=", 1)[1])
+    return model, reasoning
+
+
+def _find_picker(value: object) -> dict | None:
+    if isinstance(value, dict):
+        recent = value.get("composer-recent-model-configurations-v1")
+        if isinstance(recent, list):
+            for item in recent:
+                if isinstance(item, dict) and item.get("model"):
+                    return item
+        for child in value.values():
+            found = _find_picker(child)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_picker(child)
+            if found is not None:
+                return found
+    return None
+
+
+def load_codex_model_defaults(
+    config_path: Path = CODEX_CONFIG,
+    state_path: Path = CODEX_STATE,
+) -> CodexModelDefaults:
+    """Current Codex model, reasoning effort, and fast/priority tier."""
+    global _defaults_cache
+    try:
+        config_mtime = config_path.stat().st_mtime if config_path.is_file() else -1.0
+    except OSError:
+        config_mtime = -1.0
+    try:
+        state_mtime = state_path.stat().st_mtime if state_path.is_file() else -1.0
+    except OSError:
+        state_mtime = -1.0
+    stamp = (str(config_path), config_mtime, str(state_path), state_mtime)
+    if _defaults_cache is not None and _defaults_cache[0] == stamp:
+        return _defaults_cache[1]
+
+    model, reasoning = _config_model(config_path)
+    fast: bool | None = None
+    if state_path.is_file():
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+            raw = None
+        picker = _find_picker(raw)
+        if isinstance(picker, dict):
+            if picker.get("model"):
+                model = str(picker["model"])
+            effort = picker.get("reasoningEffort") or picker.get("reasoning_effort")
+            if effort:
+                reasoning = str(effort)
+            if "serviceTier" in picker or "service_tier" in picker:
+                fast = _tier_is_fast(picker.get("serviceTier", picker.get("service_tier")))
+    defaults = CodexModelDefaults(model=model, reasoning=reasoning, fast=fast)
+    _defaults_cache = (stamp, defaults)
+    return defaults
+
+
+def _apply_thread_settings(
+    settings: dict, model: str, reasoning: str, fast: bool | None
+) -> tuple[str, str, bool | None]:
+    if settings.get("model"):
+        model = str(settings["model"])
+    for key in ("reasoning_effort", "model_reasoning_effort", "reasoningEffort"):
+        if settings.get(key):
+            reasoning = str(settings[key])
+    for key in ("serviceTier", "service_tier"):
+        if key in settings:
+            fast = _tier_is_fast(settings.get(key))
+    collab = settings.get("collaboration_mode")
+    if isinstance(collab, dict):
+        inner = collab.get("settings")
+        if isinstance(inner, dict):
+            if inner.get("model"):
+                model = str(inner["model"])
+            if inner.get("reasoning_effort") or inner.get("reasoningEffort"):
+                reasoning = str(inner.get("reasoning_effort") or inner.get("reasoningEffort"))
+            if "serviceTier" in inner or "service_tier" in inner:
+                fast = _tier_is_fast(inner.get("serviceTier", inner.get("service_tier")))
+    return model, reasoning, fast
+
+
 def _first_line(text) -> str:
     if not text:
         return ""
@@ -69,7 +208,13 @@ def _is_subagent(session_meta: dict) -> bool:
     return False
 
 
-def _derive_session(path: Path, *, now: float, host: str) -> AgentTask | None:
+def _derive_session(
+    path: Path,
+    *,
+    now: float,
+    host: str,
+    defaults: CodexModelDefaults,
+) -> AgentTask | None:
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -83,6 +228,9 @@ def _derive_session(path: Path, *, now: float, host: str) -> AgentTask | None:
     activity = ""
     is_main = False
     pending_calls: set[str] = set()
+    model = ""
+    reasoning = ""
+    fast: bool | None = None
 
     try:
         with path.open(encoding="utf-8") as handle:
@@ -109,6 +257,13 @@ def _derive_session(path: Path, *, now: float, host: str) -> AgentTask | None:
 
                 if etype == "event_msg":
                     ptype = payload.get("type")
+                    if ptype == "thread_settings_applied":
+                        settings = payload.get("thread_settings")
+                        if isinstance(settings, dict):
+                            model, reasoning, fast = _apply_thread_settings(
+                                settings, model, reasoning, fast
+                            )
+                        continue
                     if ptype == "task_started":
                         status = AgentStatus.RUNNING
                         turn_id = str(payload.get("turn_id") or "") or turn_id
@@ -176,6 +331,13 @@ def _derive_session(path: Path, *, now: float, host: str) -> AgentTask | None:
             # Finished / aborted / unknown a long time ago: stale history.
             return None
 
+    if not model:
+        model = defaults.model
+    if not reasoning:
+        reasoning = defaults.reasoning
+    if fast is None:
+        fast = defaults.fast
+
     return AgentTask(
         source=CODEX_SOURCE,
         host=host,
@@ -189,6 +351,10 @@ def _derive_session(path: Path, *, now: float, host: str) -> AgentTask | None:
         raw_state=status.name.lower(),
         updated_at=mtime,
         stale=stale,
+        model=model,
+        reasoning=reasoning,
+        fast=fast,
+        model_at=mtime if model or reasoning or fast is not None else 0.0,
     )
 
 
@@ -197,16 +363,21 @@ def read_codex_status(
     *,
     sessions_dir: Path = CODEX_SESSIONS_DIR,
     host: str = "local",
+    model_defaults: CodexModelDefaults | None = None,
+    config_path: Path = CODEX_CONFIG,
+    state_path: Path = CODEX_STATE,
 ) -> CodexSnapshot:
     if not sessions_dir.is_dir():
         return CodexSnapshot(tasks=[])
+    if model_defaults is None:
+        model_defaults = load_codex_model_defaults(config_path, state_path)
     tasks: list[AgentTask] = []
     try:
         files = sorted(sessions_dir.glob("**/*.jsonl"))
     except OSError as exc:
         return CodexSnapshot(tasks=[], error=str(exc))
     for path in files:
-        task = _derive_session(path, now=now, host=host)
+        task = _derive_session(path, now=now, host=host, defaults=model_defaults)
         if task is not None:
             tasks.append(task)
     return CodexSnapshot(tasks=tasks)

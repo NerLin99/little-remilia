@@ -4,7 +4,12 @@ from __future__ import annotations
 import unittest
 
 from remilia.agent_state import AgentTask
-from remilia.presentation import choose_presentation, compose_bubble, task_line
+from remilia.presentation import (
+    choose_presentation,
+    compose_bubble,
+    hover_model_line,
+    task_line,
+)
 from remilia.resources import DRAW_HOLD, IDLE
 from remilia.state import AgentStatus, PetState
 
@@ -146,8 +151,7 @@ class PresentationTest(unittest.TestCase):
         )
         text, sticky = compose_bubble([waiting, running])
         self.assertTrue(sticky)
-        self.assertIn("Cursor · 网站项目需要确认", text)
-        self.assertIn("Codex · 小蕾米仍在工作", text)
+        self.assertEqual(text, "Cursor · 网站项目需要确认\nCodex · 小蕾米")
 
     def test_stale_running_keeps_draw_gif(self) -> None:
         task = _task(AgentStatus.RUNNING, stale=True)
@@ -155,6 +159,42 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(decision.gif, "draw_continuous.gif")
         self.assertTrue(decision.sticky_bubble)
         self.assertEqual(task_line(task), "Cursor · 网站项目状态待同步")
+
+    def test_task_line_includes_model_effort_and_fast(self) -> None:
+        fast = _task(
+            AgentStatus.RUNNING,
+            model="grok-4.7",
+            reasoning="high",
+            fast=True,
+        )
+        self.assertEqual(
+            task_line(fast),
+            "Cursor · 网站项目 · grok-4.7 高 ⚡️",
+        )
+        steady = _task(
+            AgentStatus.RUNNING,
+            model="grok-4.7",
+            reasoning="xhigh",
+            fast=False,
+        )
+        self.assertIn("极高", task_line(steady))
+        self.assertNotIn("⚡️", task_line(steady))
+        self.assertNotIn("闪电", task_line(steady))
+        self.assertNotIn("推理", task_line(steady))
+        self.assertNotIn("\n", task_line(fast))
+
+    def test_hover_model_line_picks_newest(self) -> None:
+        older = _task(AgentStatus.IDLE, model="composer-2", reasoning="medium", model_at=1)
+        newer = _task(
+            AgentStatus.IDLE,
+            project="/tmp/other",
+            project_label="另一个",
+            model="grok-4.7",
+            reasoning="low",
+            fast=False,
+            model_at=5,
+        )
+        self.assertEqual(hover_model_line([older, newer]), "grok-4.7 低")
 
     def test_acknowledged_ready_does_not_drive(self) -> None:
         task = _task(AgentStatus.READY, acknowledged=True)

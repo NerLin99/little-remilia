@@ -8,7 +8,11 @@ import time
 import unittest
 from pathlib import Path
 
-from remilia.codex_adapter import STALE_AFTER_SEC, read_codex_status
+from remilia.codex_adapter import (
+    STALE_AFTER_SEC,
+    CodexModelDefaults,
+    read_codex_status,
+)
 from remilia.state import AgentStatus
 
 
@@ -190,6 +194,51 @@ class CodexAdapterTest(unittest.TestCase):
         )
         snapshot = read_codex_status(time.time(), sessions_dir=self.sessions_dir)
         self.assertEqual(snapshot.tasks, [])
+
+    def test_thread_settings_model_effort_and_fast(self) -> None:
+        self._write(
+            self._session(
+                _event("event_msg", {"type": "task_started", "turn_id": "t1"}),
+                _event(
+                    "event_msg",
+                    {
+                        "type": "thread_settings_applied",
+                        "thread_settings": {
+                            "model": "gpt-6-astra",
+                            "serviceTier": "priority",
+                            "collaboration_mode": {
+                                "mode": "default",
+                                "settings": {
+                                    "model": "gpt-6-astra",
+                                    "reasoning_effort": "high",
+                                },
+                            },
+                        },
+                    },
+                ),
+            )
+        )
+        snapshot = read_codex_status(
+            time.time(),
+            sessions_dir=self.sessions_dir,
+            model_defaults=CodexModelDefaults("other", "low", False),
+        )
+        task = snapshot.tasks[0]
+        self.assertEqual(task.model, "gpt-6-astra")
+        self.assertEqual(task.reasoning, "high")
+        self.assertTrue(task.fast)
+
+    def test_missing_session_model_uses_defaults(self) -> None:
+        self._write(self._session(_event("event_msg", {"type": "task_started", "turn_id": "t1"})))
+        snapshot = read_codex_status(
+            time.time(),
+            sessions_dir=self.sessions_dir,
+            model_defaults=CodexModelDefaults("gpt-6-astra", "medium", False),
+        )
+        task = snapshot.tasks[0]
+        self.assertEqual(task.model, "gpt-6-astra")
+        self.assertEqual(task.reasoning, "medium")
+        self.assertFalse(task.fast)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import unittest
 from remilia.agent_state import (
     CODEX_SOURCE,
     CURSOR_SOURCE,
+    DSH_SOURCE,
     AgentStore,
     AgentTask,
 )
@@ -94,6 +95,18 @@ class AgentStoreTest(unittest.TestCase):
         focused = store.focused()
         self.assertEqual(focused.source, "simulate")
         self.assertEqual(focused.status, AgentStatus.FAILED)
+
+    def test_dsh_only_hides_other_real_sources(self) -> None:
+        store = AgentStore()
+        store.follow = FollowMode.DSH
+        store.upsert(_task(status=AgentStatus.WAITING))
+        store.upsert(
+            _task(source=DSH_SOURCE, project="/tmp/dsh", status=AgentStatus.RUNNING)
+        )
+        focused = store.focused()
+        self.assertIsNotNone(focused)
+        self.assertEqual(focused.source, DSH_SOURCE)
+        self.assertEqual(focused.status, AgentStatus.RUNNING)
 
     def test_pin_filters_real_projects(self) -> None:
         store = AgentStore()
