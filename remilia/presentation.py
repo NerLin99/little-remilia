@@ -90,22 +90,6 @@ def model_detail(task: AgentTask) -> str:
     return " ".join(parts)
 
 
-def hover_model_line(tasks: list[AgentTask]) -> str:
-    """Newest model line, for hover when no agent status bubble is up."""
-    best: AgentTask | None = None
-    best_key: tuple | None = None
-    for task in tasks:
-        if not model_detail(task):
-            continue
-        key = (task.model_at, task.updated_at, task.key)
-        if best is None or best_key is None or key > best_key:
-            best = task
-            best_key = key
-    if best is None:
-        return ""
-    return model_detail(best)
-
-
 def task_line(task: AgentTask) -> str:
     phrase = STATUS_PHRASES.get(task.status, "状态待同步")
     if task.stale:

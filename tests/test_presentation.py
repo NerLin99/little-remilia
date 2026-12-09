@@ -4,12 +4,7 @@ from __future__ import annotations
 import unittest
 
 from remilia.agent_state import AgentTask
-from remilia.presentation import (
-    choose_presentation,
-    compose_bubble,
-    hover_model_line,
-    task_line,
-)
+from remilia.presentation import choose_presentation, compose_bubble, task_line
 from remilia.resources import DRAW_HOLD, IDLE
 from remilia.state import AgentStatus, PetState
 
@@ -182,19 +177,6 @@ class PresentationTest(unittest.TestCase):
         self.assertNotIn("闪电", task_line(steady))
         self.assertNotIn("推理", task_line(steady))
         self.assertNotIn("\n", task_line(fast))
-
-    def test_hover_model_line_picks_newest(self) -> None:
-        older = _task(AgentStatus.IDLE, model="composer-2", reasoning="medium", model_at=1)
-        newer = _task(
-            AgentStatus.IDLE,
-            project="/tmp/other",
-            project_label="另一个",
-            model="grok-4.7",
-            reasoning="low",
-            fast=False,
-            model_at=5,
-        )
-        self.assertEqual(hover_model_line([older, newer]), "grok-4.7 低")
 
     def test_acknowledged_ready_does_not_drive(self) -> None:
         task = _task(AgentStatus.READY, acknowledged=True)

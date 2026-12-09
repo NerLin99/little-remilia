@@ -39,7 +39,7 @@ from remilia.preferences import (
     follow_mode_value,
     mapping_value,
 )
-from remilia.presentation import choose_presentation, hover_model_line, is_urgent
+from remilia.presentation import choose_presentation, is_urgent
 from remilia.resources import (
     CLICK_REACTIONS,
     DRAW_ANIMS,
@@ -1003,11 +1003,7 @@ class RemiliaPet(QWidget):
         )
         if decision.bubble:
             return decision.bubble
-        companion = self.companion_message()
-        extra = hover_model_line(tasks)
-        if extra:
-            return f"{companion} · {extra}" if companion else extra
-        return companion
+        return self.companion_message()
 
     def enterEvent(self, event):
         self._hovering = True
