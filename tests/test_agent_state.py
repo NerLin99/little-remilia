@@ -62,7 +62,11 @@ class AgentStoreTest(unittest.TestCase):
             )
         )
         self.assertEqual(len(store.all_tasks()), 2)
-        self.assertEqual(store.focused().turn_id, "2")
+        self.assertEqual(store.focused().turn_id, "1")
+        self.assertEqual(store.focused().status, AgentStatus.RUNNING)
+        self.assertTrue(
+            all(task.status is not AgentStatus.READY for task in store.visible_tasks())
+        )
         store.acknowledge_ready()
         self.assertEqual(store.focused().turn_id, "1")
         self.assertEqual(store.focused().status, AgentStatus.RUNNING)
@@ -83,6 +87,34 @@ class AgentStoreTest(unittest.TestCase):
         self.assertIn("simulate", sources)
         cursor = next(task for task in store.all_tasks() if task.source == CURSOR_SOURCE)
         self.assertEqual(cursor.status, AgentStatus.RUNNING)
+
+    def test_cursor_follow_shows_codex_thinking_in_open_project(self) -> None:
+        store = AgentStore()
+        store.follow = FollowMode.CURSOR
+        store.upsert(_task(project="/tmp/a", status=AgentStatus.IDLE))
+        store.upsert(
+            _task(
+                source=CODEX_SOURCE,
+                project="/tmp/a",
+                session_id="codex",
+                turn_id="think",
+                status=AgentStatus.RUNNING,
+                updated_at=5.0,
+            )
+        )
+        store.upsert(
+            _task(
+                source=CODEX_SOURCE,
+                project="/tmp/other",
+                session_id="elsewhere",
+                status=AgentStatus.RUNNING,
+            )
+        )
+        focused = store.focused()
+        self.assertIsNotNone(focused)
+        self.assertEqual(focused.source, CODEX_SOURCE)
+        self.assertEqual(focused.project, "/tmp/a")
+        self.assertEqual(focused.turn_id, "think")
 
     def test_cursor_only_hides_codex_but_keeps_simulate(self) -> None:
         store = AgentStore()

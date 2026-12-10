@@ -15,12 +15,13 @@ CURSOR_SOURCE = "cursor"
 CODEX_SOURCE = "codex"
 DSH_SOURCE = "dsh"
 
-# Attention first, then unfinished work. IDLE never wins focus.
+# User attention first, then work in progress. A finished turn must not
+# cover a newer thinking/running turn. IDLE never wins focus.
 FOCUS_PRIORITY = {
     AgentStatus.WAITING: 0,
     AgentStatus.FAILED: 1,
-    AgentStatus.READY: 2,
-    AgentStatus.RUNNING: 3,
+    AgentStatus.RUNNING: 2,
+    AgentStatus.READY: 3,
     AgentStatus.INTERRUPTED: 4,
     AgentStatus.UNKNOWN: 5,
     AgentStatus.IDLE: 6,
@@ -140,12 +141,21 @@ class AgentStore:
             self._tasks[task.key] = task
 
     def visible_tasks(self) -> list[AgentTask]:
-        visible: list[AgentTask] = []
-        for task in self._tasks.values():
-            if not self._is_visible(task):
-                continue
-            visible.append(task)
-        return visible
+        visible = [task for task in self._tasks.values() if self._is_visible(task)]
+        # A project that is thinking again should not keep showing the
+        # previous turn's "please view" reminder.
+        running_projects = {
+            task.project for task in visible if task.status is AgentStatus.RUNNING and task.project
+        }
+        if not running_projects:
+            return visible
+        return [
+            task
+            for task in visible
+            if not (
+                task.status is AgentStatus.READY and task.project in running_projects
+            )
+        ]
 
     def focused(self) -> AgentTask | None:
         candidates = [task for task in self.visible_tasks() if task.drives_presentation()]
@@ -240,7 +250,10 @@ class AgentStore:
         if self.follow is FollowMode.OFF:
             return False
         if self.follow is FollowMode.CURSOR and task.source != CURSOR_SOURCE:
-            return False
+            # Codex running inside an open Cursor window does not update
+            # status.json while it is only thinking. Follow that session too.
+            if task.source != CODEX_SOURCE or not self._cursor_has_project(task.project):
+                return False
         if self.follow is FollowMode.CODEX and task.source != CODEX_SOURCE:
             return False
         if self.follow is FollowMode.DSH and task.source != DSH_SOURCE:
@@ -248,3 +261,11 @@ class AgentStore:
         if self.pinned_project and task.project != self.pinned_project:
             return False
         return True
+
+    def _cursor_has_project(self, project: str) -> bool:
+        if not project:
+            return False
+        return any(
+            task.source == CURSOR_SOURCE and task.project == project
+            for task in self._tasks.values()
+        )

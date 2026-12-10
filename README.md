@@ -58,8 +58,8 @@
 
 右键菜单 **跟随 Agent** 可选：同时跟随、只跟随 Cursor、只跟随 Codex、只跟随 DSH、关闭跟随。还可以固定到某一个项目。
 
-- **Cursor**：读取 `~/.agent_traffic_light/status.json`（由 [Cursor Agent Status](https://github.com/NerLin99/Cursor-Agent-Status) 一类 hook 写入），并对照当前打开的 Cursor 窗口，已关闭项目的残留记录不会继续显示。
-- **Codex**：读取本地 `~/.codex/sessions/` 会话文件。长时间执行或等待审批会保留最后状态；已结束的历史会话不会一直占着显示。
+- **Cursor**：读取 `~/.agent_traffic_light/status.json`（由 [Cursor Agent Status](https://github.com/NerLin99/Cursor-Agent-Status) 一类 hook 写入），并对照当前打开的 Cursor 窗口，已关闭项目的残留记录不会继续显示。只跟随 Cursor 时，这些窗口里的 Codex 思考也会带动桌宠。
+- **Codex**：读取本地 `~/.codex/sessions/` 会话文件。思考阶段会显示为工作中；同一项目如果又开始新的一轮，不再被上一轮的「本轮结束」挡住。长时间执行或等待审批会保留最后状态；已结束的历史会话不会一直占着显示。
 - **DSH**：读取 `~/.dsh/storages/session_projcache/sessions/` 的会话投影。进行中的回合、待回答问题、待确认变更会显示；空白会话和已归档会话会忽略，过久的已结束回合会自动收起。
 - 三个来源的气泡都尽量放在一行：来源、项目、模型、推理强度。只有打开闪电（fast）时才在末尾加 ⚡️。Cursor 读当前对话的模型配置；Codex 读会话设置，缺了再看当前选择；DSH 读会话的模型选择，模型名里带 flash 视为闪电。
 - 需要你确认时会换成提醒表情并显示气泡；单击可标记「本轮已查看」。手动画画、点击反应和待机小动作仍可进行，不会被 Agent 工作卡住。
